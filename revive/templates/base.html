@@ -1,0 +1,22 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Revive AI{% endblock %}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔁</text></svg>">
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav-in">
+      <a href="/" class="logo"><span class="logo-mark">₹</span> Revive<b>AI</b></a>
+      <nav>{% block nav %}{% endblock %}</nav>
+    </div>
+  </header>
+  {% block body %}{% endblock %}
+  <footer class="foot"><div class="wrap">Revive AI · Finds the hidden money in local shops · Made in Andhra Pradesh 🇮🇳</div></footer>
+</body>
+</html>

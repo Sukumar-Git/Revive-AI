@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% block title %}Revive AI - Find the hidden money in your shop{% endblock %}
+{% block nav %}
+  <a href="#how">How it works</a>
+  <a href="#price">Price</a>
+  <a class="btn btn-sm" href="/demo">Live demo</a>
+{% endblock %}
+{% block body %}
+<section class="hero">
+  <div class="wrap hero-in">
+    <div>
+      <span class="pill">AI agent for local shops</span>
+      <h1>Your shop is losing money<br><em>every single day.</em></h1>
+      <p class="lead">Customers who asked for an item you didn't have. Old customers whose AC needs service.
+        Stock that's been on the shelf for months. Revive AI finds all of it, writes the WhatsApp message,
+        and you just tap <b>Send</b>.</p>
+      <div class="cta">
+        {% if config.BOT_USERNAME %}
+        <a class="btn" href="https://t.me/{{ config.BOT_USERNAME }}?start=web">Start free on Telegram</a>
+        {% endif %}
+        <a class="btn btn-ghost" href="/demo">See the live demo →</a>
+      </div>
+    </div>
+    <div class="phone">
+      <div class="msg bot">☀️ <b>Good morning!</b> Here's today's hidden money 👇</div>
+      <div class="msg card"><b>🎯 Lost sale - item now in stock</b><br>👤 Sita · 💰 ₹1,299
+        <div class="mini">"Hi Sita! The Black Jeans size 40 you asked for is now in stock..."</div>
+        <span class="chip">📲 Send on WhatsApp</span></div>
+      <div class="msg card"><b>🛠️ Service due</b><br>👤 Ravi · Water purifier · 💰 ₹800
+        <span class="chip">📲 Send on WhatsApp</span></div>
+      <div class="msg me">Sold AC to Lakshmi 98765 00011, 34000</div>
+      <div class="msg bot">✅ Saved! I'll remind her about service on 2 Jun 2027.</div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap three">
+  <div class="feat"><span class="ic">🎯</span><h3>Lost sales, caught</h3>
+    <p>"Someone wanted size-40 black jeans." The moment that stock arrives, Revive AI tells that customer.</p></div>
+  <div class="feat"><span class="ic">🛠️</span><h3>After-sales income</h3>
+    <p>Purifier filters, AC service, battery checks. It reminds old customers at the right time and books the visit.</p></div>
+  <div class="feat"><span class="ic">📦</span><h3>Dead stock, cleared</h3>
+    <p>Items stuck 60+ days get a smart clearance offer you can share to WhatsApp status and groups.</p></div>
+</section>
+
+<section id="how" class="wrap how">
+  <h2>Works on the phone you already use</h2>
+  <ol class="steps">
+    <li><b>Tell it like a friend.</b> Type or snap a bill photo in Telegram, in English, Telugu or Hindi.</li>
+    <li><b>The agent works every morning.</b> It checks sales, requests and stock, and finds the money.</li>
+    <li><b>You tap Send.</b> Messages open in WhatsApp, ready to go. Mark "Sold" and watch your revived ₹ grow.</li>
+  </ol>
+</section>
+
+<section id="price" class="wrap price">
+  <div class="price-card">
+    <h2>₹499 <small>/ month</small></h2>
+    <p>One service booking or one cleared item usually covers the whole month.</p>
+    <ul><li>Telegram assistant + web dashboard</li><li>Bill photo reading</li><li>Unlimited customers & items</li></ul>
+    <a class="btn" href="/demo">Try the demo</a>
+  </div>
+</section>
+{% endblock %}

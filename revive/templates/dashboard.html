@@ -1,0 +1,112 @@
+{% extends "base.html" %}
+{% block title %}{{ shop.name }} · Revive AI{% endblock %}
+{% block nav %}
+  <a href="#actions">Actions</a><a href="#stock">Stock</a><a href="#requests">Requests</a><a href="#sales">Sales</a>
+  <a class="btn btn-sm btn-ghost" href="/logout">Log out</a>
+{% endblock %}
+{% block body %}
+<main class="wrap dash">
+  {% if demo %}<div class="banner">👀 This is a demo shop with sample data. <a href="/demo">Reset demo</a></div>{% endif %}
+
+  <div class="dash-head">
+    <div><p class="muted">Dashboard</p><h1>{{ shop.name }}</h1></div>
+    <form method="post" action="/check"><button class="btn">🔍 Find money now</button></form>
+  </div>
+
+  <section class="stats">
+    <div class="stat big"><span>Money revived</span><b>{{ rupees(s.revived) }}</b><small>{{ s.won }} wins so far</small></div>
+    <div class="stat"><span>Actions waiting</span><b>{{ s.pending }}</b><small>ready to send</small></div>
+    <div class="stat"><span>Customers waiting</span><b>{{ s.waiting }}</b><small>for items you don't have</small></div>
+    <div class="stat"><span>Dead stock</span><b>{{ s.dead }}</b><small>items {{ dead_days }}+ days old</small></div>
+    <div class="stat"><span>Sales this month</span><b>{{ rupees(s.month_sales) }}</b><small>logged sales</small></div>
+  </section>
+
+  <div class="grid2">
+    <section id="actions" class="panel">
+      <h2>Today's money 💰</h2>
+      {% for a in actions %}
+      <article class="act act-{{ a.kind }}">
+        <div class="act-top">
+          <span class="tag">{{ {"service":"🛠️ Service due","lost":"🎯 Lost sale","dead":"📦 Dead stock"}[a.kind] }}</span>
+          <b class="worth">{{ rupees(a.value) }}</b>
+        </div>
+        {% if a.customer %}<p class="who">{{ a.customer }} <span class="muted">{{ a.phone }}</span></p>{% endif %}
+        <p class="text">"{{ a.message }}"</p>
+        <div class="act-btns">
+          <a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="{{ wa_link(a.phone, a.message) }}">
+            {{ "📢 Share offer" if a.kind == "dead" else "📲 WhatsApp" }}</a>
+          <form method="post" action="/action/{{ a.id }}/won"><button class="btn btn-sm">{{ "✅ Cleared" if a.kind == "dead" else "✅ Sold" }}</button></form>
+          <form method="post" action="/action/{{ a.id }}/skipped"><button class="btn btn-sm btn-ghost">Skip</button></form>
+        </div>
+      </article>
+      {% else %}
+      <p class="empty">All clear ✅ Tap <b>Find money now</b> or add sales, requests and stock below.</p>
+      {% endfor %}
+    </section>
+
+    <aside class="panel">
+      <h2>Most asked items 🔥</h2>
+      <p class="muted">Customers asked for these. Stock them!</p>
+      {% for t in s.top_asked %}
+      <div class="bar"><span>{{ t.item }}</span><b>{{ t.n }}×</b></div>
+      {% else %}<p class="empty">No requests yet.</p>{% endfor %}
+
+      <h2 class="mt">Quick add</h2>
+      <details open><summary>🧾 New sale</summary>
+        <form method="post" action="/sale" class="form">
+          <input name="customer" placeholder="Customer name" required>
+          <input name="phone" placeholder="Phone (optional)">
+          <input name="product" placeholder="Product e.g. Water purifier" required>
+          <div class="row"><input name="amount" type="number" min="0" placeholder="Price ₹">
+          <input name="service_days" type="number" min="0" placeholder="Service every (days)"></div>
+          <input name="service_charge" type="number" min="0" placeholder="Service charge ₹ (optional)">
+          <button class="btn btn-sm">Save sale</button>
+        </form></details>
+      <details><summary>🎯 Customer wanted (not in stock)</summary>
+        <form method="post" action="/request" class="form">
+          <input name="customer" placeholder="Customer name" required>
+          <input name="phone" placeholder="Phone (optional)">
+          <input name="item" placeholder="Item e.g. black jeans 40" required>
+          <button class="btn btn-sm">Save request</button>
+        </form></details>
+      <details><summary>📦 New stock arrived</summary>
+        <form method="post" action="/stock" class="form">
+          <input name="item" placeholder="Item name" required>
+          <div class="row"><input name="qty" type="number" min="1" placeholder="Qty" required>
+          <input name="price" type="number" min="0" placeholder="Price ₹" required></div>
+          <button class="btn btn-sm">Add stock</button>
+        </form></details>
+    </aside>
+  </div>
+
+  <section id="stock" class="panel">
+    <h2>Stock</h2>
+    <div class="table"><table>
+      <tr><th>Item</th><th>Qty</th><th>Price</th><th>Days on shelf</th><th></th></tr>
+      {% for r in stock %}<tr class="{{ 'dead' if r.dead }}"><td>{{ r.item }}</td><td>{{ r.qty }}</td><td>{{ rupees(r.price) }}</td>
+        <td>{{ r.age }}</td><td>{% if r.dead %}<span class="badge red">Dead stock</span>{% elif r.qty == 0 %}<span class="badge">Sold out</span>{% endif %}</td></tr>
+      {% else %}<tr><td colspan="5" class="empty">No stock yet.</td></tr>{% endfor %}
+    </table></div>
+  </section>
+
+  <section id="requests" class="panel">
+    <h2>Customer requests</h2>
+    <div class="table"><table>
+      <tr><th>Customer</th><th>Phone</th><th>Wanted</th><th>Asked on</th><th>Status</th></tr>
+      {% for r in requests %}<tr><td>{{ r.customer }}</td><td>{{ r.phone }}</td><td>{{ r.item }}</td><td>{{ r.asked_on }}</td>
+        <td><span class="badge {{ 'green' if r.status == 'informed' else 'amber' }}">{{ "Informed" if r.status == "informed" else "Waiting" }}</span></td></tr>
+      {% else %}<tr><td colspan="5" class="empty">No requests yet.</td></tr>{% endfor %}
+    </table></div>
+  </section>
+
+  <section id="sales" class="panel">
+    <h2>Sales</h2>
+    <div class="table"><table>
+      <tr><th>Customer</th><th>Product</th><th>Amount</th><th>Sold on</th><th>Service due</th></tr>
+      {% for r in sales %}<tr><td>{{ r.customer }}</td><td>{{ r.product }}</td><td>{{ rupees(r.amount) }}</td><td>{{ r.sold_on }}</td>
+        <td>{{ r.due or "-" }}{% if r.reminded %} <span class="badge green">Reminded</span>{% endif %}</td></tr>
+      {% else %}<tr><td colspan="5" class="empty">No sales yet.</td></tr>{% endfor %}
+    </table></div>
+  </section>
+</main>
+{% endblock %}

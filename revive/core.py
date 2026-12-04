@@ -6,8 +6,11 @@
 
 Every job creates an "action": a ready-to-send message the owner approves.
 """
+import hashlib
+import hmac
 import re
 import secrets
+import time
 from datetime import date, datetime, timedelta
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
@@ -156,6 +159,12 @@ def mark_notified(shop_id: int, ids: list):
         c.executemany("UPDATE actions SET notified=1 WHERE shop_id=? AND id=?", [(shop_id, i) for i in ids])
 
 
+def get_action(shop_id: int, action_id: int):
+    with conn() as c:
+        a = c.execute("SELECT * FROM actions WHERE id=? AND shop_id=?", (action_id, shop_id)).fetchone()
+        return dict(a) if a else None
+
+
 def set_action(shop_id: int, action_id: int, status: str):
     """status: 'won' (customer bought / stock cleared) or 'skipped'."""
     if status not in ("won", "skipped"):
@@ -270,6 +279,85 @@ def summary_text(shop_id: int) -> str:
     if s["top_asked"]:
         lines.append("🔥 Most asked items: " + ", ".join(f"{t['item']} ({t['n']})" for t in s["top_asked"]))
     return "\n".join(lines)
+
+
+# ---------- weekly report ----------
+def weekly_report(shop_id: int):
+    """Sunday message: what Revive AI earned this week. None if the shop has no data yet."""
+    since = (today() - timedelta(days=7)).isoformat()
+    with conn() as c:
+        one = lambda q, *a: c.execute(q, (shop_id, *a)).fetchone()[0] or 0
+        revived = one("SELECT SUM(value) FROM actions WHERE shop_id=? AND status='won' AND done_on>=?", since)
+        wins = one("SELECT COUNT(*) FROM actions WHERE shop_id=? AND status='won' AND done_on>=?", since)
+        sales_n = one("SELECT COUNT(*) FROM sales WHERE shop_id=? AND sold_on>=?", since)
+        sales_amt = one("SELECT SUM(amount) FROM sales WHERE shop_id=? AND sold_on>=?", since)
+        asked = one("SELECT COUNT(*) FROM requests WHERE shop_id=? AND asked_on>=?", since)
+        anything = one("SELECT COUNT(*) FROM sales WHERE shop_id=?") + one("SELECT COUNT(*) FROM stock WHERE shop_id=?") \
+            + one("SELECT COUNT(*) FROM requests WHERE shop_id=?")
+    if not anything:
+        return None
+    s = stats(shop_id)
+    lines = ["📊 <b>Your week with Revive AI</b>", ""]
+    if revived:
+        lines.append(f"💰 Revive AI brought back <b>{rupees(revived)}</b> ({wins} wins)")
+    else:
+        lines.append("💰 No wins marked yet. Tap ✅ on a card when a customer buys!")
+    lines += [f"🧾 Sales logged: {sales_n} ({rupees(sales_amt)})",
+              f"🎯 New customer requests: {asked}",
+              f"📋 Actions still waiting: {s['pending']}",
+              f"📦 Dead stock items: {s['dead']}"]
+    if s["top_asked"]:
+        t = s["top_asked"][0]
+        lines.append(f"🔥 Most asked item: {t['item']} ({t['n']}×). Consider stocking it!")
+    return "\n".join(lines)
+
+
+# ---------- website login with OTP (code arrives on Telegram, free) ----------
+OTP_TTL, OTP_COOLDOWN, OTP_MAX_TRIES = 300, 30, 5
+
+
+def _otp_hash(shop_id: int, code: str, salt: str) -> str:
+    return hashlib.sha256(f"{shop_id}:{code}:{salt}".encode()).hexdigest()
+
+
+def _valid_id(shop_id) -> bool:
+    return isinstance(shop_id, int) and 0 < shop_id < 2 ** 62
+
+
+def otp_create(shop_id: int):
+    """Returns (code, None) or (None, 'no_shop' | 'wait')."""
+    if not _valid_id(shop_id):
+        return None, "no_shop"
+    now = time.time()
+    with conn() as c:
+        shop = c.execute("SELECT token FROM shops WHERE id=?", (shop_id,)).fetchone()
+        if not shop:
+            return None, "no_shop"
+        old = c.execute("SELECT sent_at FROM otps WHERE shop_id=?", (shop_id,)).fetchone()
+        if old and now - old["sent_at"] < OTP_COOLDOWN:
+            return None, "wait"
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        c.execute("DELETE FROM otps WHERE shop_id=?", (shop_id,))
+        c.execute("INSERT INTO otps(shop_id,code_hash,expires_at,tries,sent_at) VALUES(?,?,?,0,?)",
+                  (shop_id, _otp_hash(shop_id, code, shop["token"]), now + OTP_TTL, now))
+    return code, None
+
+
+def otp_verify(shop_id: int, code: str):
+    """Right code -> returns the shop's login token. Wrong/expired -> None."""
+    if not _valid_id(shop_id):
+        return None
+    code = re.sub(r"\D", "", code or "")
+    with conn() as c:
+        shop = c.execute("SELECT token FROM shops WHERE id=?", (shop_id,)).fetchone()
+        row = c.execute("SELECT * FROM otps WHERE shop_id=?", (shop_id,)).fetchone()
+        if not shop or not row or row["expires_at"] < time.time() or row["tries"] >= OTP_MAX_TRIES:
+            return None
+        c.execute("UPDATE otps SET tries=tries+1 WHERE shop_id=?", (shop_id,))
+        if hmac.compare_digest(row["code_hash"], _otp_hash(shop_id, code, shop["token"])):
+            c.execute("DELETE FROM otps WHERE shop_id=?", (shop_id,))
+            return shop["token"]
+    return None
 
 
 # ---------- demo data ----------

@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+{% block title %}Owner login · Revive AI{% endblock %}
+{% block nav %}<a class="btn btn-sm btn-ghost" href="/">Home</a>{% endblock %}
+{% block body %}
+<main class="wrap" style="max-width:460px;padding:64px 20px">
+  <div class="panel">
+    <h2>Owner login 🔐</h2>
+    {% if msg %}<p class="muted">{{ msg }}</p>{% endif %}
+    {% if step == "id" %}
+    <p class="muted">Type your login ID. Don't know it? Send <b>/myid</b> to the Revive AI bot on Telegram.</p>
+    <form method="post" action="/signin/send" class="form">
+      <input name="shop_id" inputmode="numeric" placeholder="Your login ID (numbers)" required autofocus>
+      <button class="btn">Send me a code on Telegram</button>
+    </form>
+    {% else %}
+    <form method="post" action="/signin/verify" class="form">
+      <input type="hidden" name="shop_id" value="{{ sid }}">
+      <input name="code" inputmode="numeric" maxlength="6" placeholder="6-digit code" required autofocus>
+      <button class="btn">Log in</button>
+    </form>
+    <p class="muted" style="margin-top:14px"><a href="/signin">Start again</a></p>
+    {% endif %}
+  </div>
+</main>
+{% endblock %}

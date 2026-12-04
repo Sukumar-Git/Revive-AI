@@ -8,7 +8,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import agent, config, core, db
+from . import agent, config, core, db, tg, wa
 from .bot import build_bot
 
 log = logging.getLogger("revive.web")
@@ -19,6 +19,7 @@ COOKIE = "revive_token"
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     db.init()
+    log.info("Database: %s", "Postgres (permanent)" if db.IS_PG else "SQLite file (resets on free hosting)")
     bot = build_bot()
     if bot:
         await bot.initialize()
@@ -30,12 +31,18 @@ async def lifespan(app: FastAPI):
         await bot.updater.stop()
         await bot.stop()
         await bot.shutdown()
+    db.close()
 
 
 app = FastAPI(title="Revive AI", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 templates.env.globals.update(rupees=core.rupees, wa_link=core.wa_link, config=config)
+
+
+def _set_login(resp, token: str, max_age: int):
+    resp.set_cookie(COOKIE, token, max_age=max_age, httponly=True, samesite="lax",
+                    secure=config.PUBLIC_URL.startswith("https"))
 
 
 def _shop(request: Request):
@@ -68,7 +75,43 @@ def home(request: Request):
 def login(token: str = ""):
     resp = RedirectResponse("/", status_code=303)
     if core.shop_by_token(token):
-        resp.set_cookie(COOKIE, token, max_age=60 * 60 * 24 * 90, httponly=True, samesite="lax")
+        _set_login(resp, token, 60 * 60 * 24 * 90)
+    return resp
+
+
+def _parse_id(s: str):
+    s = (s or "").strip()
+    return int(s) if s.isdigit() and len(s) < 19 else None
+
+
+@app.get("/signin")
+def signin_page(request: Request):
+    return templates.TemplateResponse(request, "signin.html", {"step": "id", "msg": "", "sid": ""})
+
+
+@app.post("/signin/send")
+def signin_send(request: Request, shop_id: str = Form("")):
+    sid = _parse_id(shop_id)
+    msg = "If this ID is registered, a 6-digit code was sent to your Telegram."
+    if sid:
+        code, err = core.otp_create(sid)
+        if code:
+            tg.send(sid, f"🔐 Your Revive AI login code: {code}\nValid for 5 minutes. Don't share it with anyone.")
+        elif err == "wait":
+            msg = "A code was sent just now. Please wait 30 seconds before asking again."
+    return templates.TemplateResponse(request, "signin.html", {"step": "code", "msg": msg, "sid": sid or shop_id})
+
+
+@app.post("/signin/verify")
+def signin_verify(request: Request, shop_id: str = Form(""), code: str = Form("")):
+    sid = _parse_id(shop_id)
+    token = core.otp_verify(sid, code) if sid else None
+    if not token:
+        return templates.TemplateResponse(request, "signin.html",
+                                          {"step": "code", "msg": "Wrong or expired code. Try again.", "sid": shop_id},
+                                          status_code=400)
+    resp = RedirectResponse("/", status_code=303)
+    _set_login(resp, token, 60 * 60 * 24 * 90)
     return resp
 
 
@@ -76,7 +119,7 @@ def login(token: str = ""):
 def demo():
     token = core.seed_demo()
     resp = RedirectResponse("/", status_code=303)
-    resp.set_cookie(COOKIE, token, max_age=60 * 60 * 2, httponly=True, samesite="lax")
+    _set_login(resp, token, 60 * 60 * 2)
     return resp
 
 
@@ -125,4 +168,5 @@ def action(request: Request, action_id: int, status: str):
 
 @app.get("/health")
 def health():
-    return {"ok": True, "bot": bool(config.TELEGRAM_TOKEN), "ai": agent.enabled()}
+    return {"ok": True, "bot": bool(config.TELEGRAM_TOKEN), "ai": agent.enabled(),
+            "db": "postgres" if db.IS_PG else "sqlite", "whatsapp_auto": wa.enabled()}

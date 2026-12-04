@@ -9,7 +9,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
-from . import agent, config, core
+from . import agent, config, core, wa
 
 log = logging.getLogger("revive.bot")
 
@@ -25,6 +25,7 @@ Just type normally{ai}:
 • <i>Sold water purifier to Ravi 9876543210</i>
 • <i>Sita wanted black jeans size 40, 9123456789</i>
 • <i>10 black jeans size 40 came, price 1299</i>
+• 🎤 Send a voice note in Telugu / Hindi / English{ai_short}
 • 📷 Send a photo of a stock bill{bill}
 
 Or use commands (commas between parts):
@@ -37,15 +38,17 @@ Or use commands (commas between parts):
 /check - find money now
 /summary - your numbers
 /dashboard - open your website dashboard
+/myid - your login ID for the website (OTP login)
 /name Sri Lakshmi Stores - set shop name
 
-Every morning at {hour}:00 I send you today's money-making actions."""
+Every morning at {hour}:00 I send you today's actions, and every Sunday evening your weekly report."""
 
 
 def _help_text() -> str:
     ai = "" if agent.enabled() else " (needs Gemini key - use commands for now)"
     bill = "" if agent.enabled() else " (needs Gemini key)"
-    return HELP.format(ai=ai, bill=bill, hour=config.DAILY_HOUR)
+    ai_short = "" if agent.enabled() else " (needs Gemini key)"
+    return HELP.format(ai=ai, ai_short=ai_short, bill=bill, hour=config.DAILY_HOUR)
 
 
 def _shop(update: Update) -> int:
@@ -65,11 +68,12 @@ async def send_cards(bot, shop_id: int) -> int:
                 f"<i>{html.escape(a['message'], quote=False)}</i>")
         send_label = "📢 Share offer on WhatsApp" if a["kind"] == "dead" else "📲 Send on WhatsApp"
         done_label = "✅ Cleared" if a["kind"] == "dead" else "✅ Sold / Booked"
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(send_label, url=core.wa_link(a["phone"], a["message"]))],
-            [InlineKeyboardButton(done_label, callback_data=f"won:{a['id']}"),
-             InlineKeyboardButton("❌ Skip", callback_data=f"skipped:{a['id']}")],
-        ])
+        rows = [[InlineKeyboardButton(send_label, url=core.wa_link(a["phone"], a["message"]))]]
+        if wa.enabled() and a["phone"] and a["kind"] != "dead":
+            rows.append([InlineKeyboardButton("🚀 Auto-send now", callback_data=f"send:{a['id']}")])
+        rows.append([InlineKeyboardButton(done_label, callback_data=f"won:{a['id']}"),
+                     InlineKeyboardButton("❌ Skip", callback_data=f"skipped:{a['id']}")])
+        kb = InlineKeyboardMarkup(rows)
         await bot.send_message(shop_id, text, parse_mode="HTML", reply_markup=kb)
     core.mark_notified(shop_id, [a["id"] for a in acts])
     return len(acts)
@@ -84,6 +88,13 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "🎯 Tell customers when the item they wanted arrives\n"
         "📦 Clear stock that is stuck on the shelf\n\n" + _help_text(),
         parse_mode="HTML")
+
+
+async def myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    shop_id = _shop(update)
+    await update.message.reply_text(
+        f"🆔 Your login ID: {shop_id}\n\nOn the website click \"Owner login\", type this ID, "
+        f"and I'll send you a 6-digit code here.")
 
 
 async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -204,10 +215,49 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await send_cards(ctx.bot, shop_id)
 
 
+async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    shop_id = _shop(update)
+    if not agent.enabled():
+        await update.message.reply_text("🎤 Voice needs a Gemini key. Please type for now.")
+        return
+    media = update.message.voice or update.message.audio
+    if media and media.file_size and media.file_size > 10_000_000:
+        await update.message.reply_text("🎤 That voice note is too long. Please keep it under 1 minute.")
+        return
+    await ctx.bot.send_chat_action(shop_id, "typing")
+    try:
+        f = await media.get_file()
+        data = bytes(await f.download_as_bytearray())
+        mime = getattr(media, "mime_type", None) or "audio/ogg"
+        reply = await asyncio.to_thread(agent.ask_voice, shop_id, data, mime)
+    except Exception:
+        log.exception("voice failed")
+        reply = "⚠️ Couldn't understand that voice note. Please try again or type it."
+    await update.message.reply_text(reply)
+    await send_cards(ctx.bot, shop_id)
+
+
+def _without_send(markup):
+    """Remove the Auto-send button after a successful send."""
+    if not markup:
+        return None
+    rows = [[b for b in row if not (b.callback_data or "").startswith("send:")] for row in markup.inline_keyboard]
+    return InlineKeyboardMarkup([r for r in rows if r])
+
+
 async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     status, aid = q.data.split(":")
+    if status == "send":
+        a = core.get_action(q.message.chat.id, int(aid))
+        if not a or a["status"] != "pending":
+            return
+        ok, detail = await asyncio.to_thread(wa.send, a["phone"], a["message"])
+        note = "\n\n📨 <b>Sent on WhatsApp ✅</b>" if ok else f"\n\n⚠️ <b>Not sent:</b> {html.escape(detail, quote=False)}. Use the WhatsApp button instead."
+        await q.edit_message_text(q.message.text_html + note, parse_mode="HTML",
+                                  reply_markup=q.message.reply_markup if not ok else _without_send(q.message.reply_markup))
+        return
     a = core.set_action(q.message.chat.id, int(aid), status)
     if not a:
         return
@@ -228,6 +278,16 @@ async def daily(ctx: ContextTypes.DEFAULT_TYPE):
             log.exception("daily check failed for %s", shop_id)
 
 
+async def weekly(ctx: ContextTypes.DEFAULT_TYPE):
+    for shop_id in core.all_shop_ids():
+        try:
+            text = core.weekly_report(shop_id)
+            if text:
+                await ctx.bot.send_message(shop_id, text, parse_mode="HTML")
+        except Exception:
+            log.exception("weekly report failed for %s", shop_id)
+
+
 def build_bot():
     if not config.TELEGRAM_TOKEN:
         log.warning("No TELEGRAM_TOKEN - bot is off (website still works).")
@@ -235,6 +295,7 @@ def build_bot():
     app = Application.builder().token(config.TELEGRAM_TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
+    app.add_handler(CommandHandler("myid", myid))
     app.add_handler(CommandHandler("check", check))
     app.add_handler(CommandHandler("summary", summary))
     app.add_handler(CommandHandler("dashboard", dashboard))
@@ -244,6 +305,9 @@ def build_bot():
     app.add_handler(CommandHandler("stock", stock_cmd))
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
+    app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
     app.job_queue.run_daily(daily, time=dtime(hour=config.DAILY_HOUR, tzinfo=core.IST))
+    # every Sunday 7 PM IST (python-telegram-bot: day 0 = Sunday)
+    app.job_queue.run_daily(weekly, time=dtime(hour=19, tzinfo=core.IST), days=(0,))
     return app

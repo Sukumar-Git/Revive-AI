@@ -74,7 +74,7 @@ def _tools(shop_id: int):
     return [log_sale, log_request, add_stock, check_today, shop_summary]
 
 
-def ask(shop_id: int, text: str) -> str:
+def _send(shop_id: int, message) -> str:
     from google.genai import types
 
     chat, turns = _chats.get(shop_id, (None, 0))
@@ -84,9 +84,24 @@ def ask(shop_id: int, text: str) -> str:
             config=types.GenerateContentConfig(system_instruction=RULES, tools=_tools(shop_id)),
         )
         turns = 0
-    resp = chat.send_message(text)
+    resp = chat.send_message(message)
     _chats[shop_id] = (chat, turns + 1)
     return (resp.text or "Done ✅").strip()
+
+
+def ask(shop_id: int, text: str) -> str:
+    return _send(shop_id, text)
+
+
+VOICE_PROMPT = """The shop owner sent this voice note (Telugu, Hindi, English or a mix).
+Listen carefully, understand it, and do what it asks using your tools.
+Reply briefly in the same language the owner spoke (Telugu in Telugu script)."""
+
+
+def ask_voice(shop_id: int, audio: bytes, mime: str = "audio/ogg") -> str:
+    from google.genai import types
+
+    return _send(shop_id, [types.Part.from_bytes(data=audio, mime_type=mime), VOICE_PROMPT])
 
 
 BILL_PROMPT = """This is a photo of a shop's purchase bill / invoice / stock list.

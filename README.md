@@ -8,35 +8,69 @@ An AI agent for small shops and service businesses. It does 3 jobs:
 | 🛠️ **After-sales** | Reminds old customers when their AC / purifier / battery needs service |
 | 📦 **Dead stock** | Items stuck 60+ days → makes a clearance offer |
 
-The owner uses a **Telegram bot** (type normally, or send a bill photo).
-Every morning at 9 AM the agent sends ready-made messages → owner taps **Send on WhatsApp**.
-There's also a **website**: landing page + each shop's private dashboard.
+**Features**
+- 💬 Telegram bot: type normally, send a 📷 bill photo or a 🎤 voice note (Telugu / Hindi / English)
+- ☀️ Every morning at 9 AM: ready-made customer messages → tap **Send on WhatsApp**
+- 🚀 Optional auto-send through the WhatsApp Cloud API
+- 📊 Every Sunday 7 PM: weekly report ("Revive AI brought back ₹X")
+- 🌐 Website: landing page, live demo, and each shop's private dashboard
+- 🔐 Owner login with a one-time code sent on Telegram (free, no SMS needed)
+- 🗄️ Permanent database on Supabase (Postgres), or a local file on your laptop
 
 ---
 
-## ▶️ Run it (10 minutes)
+## ▶️ Run on your laptop
 
-**1. Get 2 free keys**
-- Telegram: open **@BotFather** → `/newbot` → copy the **token** and **username**
-- Gemini: https://aistudio.google.com/apikey → **Create API key**
-
-**2. Install** (Python 3.10+)
+1. Get a bot token from **@BotFather** and a free key from **aistudio.google.com/apikey**
+2. Install:
 ```bash
-cd revive-ai
 python -m venv .venv
-.venv\Scripts\activate          # Windows   (Mac/Linux: source .venv/bin/activate)
+.venv\Scripts\activate          # Mac/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 ```
+3. Rename `.env.example` → `.env` and fill in `TELEGRAM_TOKEN`, `BOT_USERNAME`, `GEMINI_API_KEY`
+4. Start: `python main.py` → open http://localhost:8000
 
-**3. Add your keys**
-Copy `.env.example` → rename to `.env` → paste your token, bot username and Gemini key.
+Leave `DATABASE_URL` empty on your laptop. It then uses a local `revive.db` file.
 
-**4. Start**
-```bash
-python main.py
-```
-- Website: http://localhost:8000 (click **Live demo** to see sample data)
-- Telegram: open your bot → `/start`
+⚠️ Never run the bot on your laptop and on Render at the same time (Telegram "Conflict" error).
+
+---
+
+## 🗄️ Permanent database (Supabase, free)
+
+1. **supabase.com** → New project → set a database password (save it!) → choose region **Mumbai**
+2. Click **Connect** (top of the project) → choose **Session pooler** → copy the link
+3. Replace `[YOUR-PASSWORD]` in the link with your password
+4. Add it on Render → Environment → `DATABASE_URL`
+
+Use the **Session pooler** link, not "Direct connection": Render can't reach the direct one.
+If your password has symbols like `@ # /`, change it to letters and numbers only.
+
+Check: `https://your-app.onrender.com/health` should show `"db":"postgres"`.
+
+---
+
+## 🚀 WhatsApp auto-send (optional)
+
+Without this, owners use the free **Send on WhatsApp** button (opens WhatsApp with the message ready).
+With it, an extra **🚀 Auto-send now** button sends the message by itself.
+
+1. **developers.facebook.com** → create an app → add **WhatsApp**
+2. Copy the **access token** → `WHATSAPP_TOKEN`, and the **Phone number ID** → `WHATSAPP_PHONE_ID`
+3. To message customers first, create a message **template** with a body like `Update from your shop: {{1}}`,
+   wait for approval, and put its name in `WHATSAPP_TEMPLATE`
+
+Meta charges per message for business-started chats, so build that into your price.
+The test token from Meta expires in 24 hours; make a permanent one (System User) for real use.
+
+---
+
+## 🔐 Owner login
+- Bot: `/myid` shows the owner's login ID
+- Website → **Owner login** → type the ID → a 6-digit code arrives on Telegram → log in
+- Codes last 5 minutes, work once, and lock after 5 wrong tries
+- `/dashboard` in the bot still gives a direct login link
 
 ---
 
@@ -48,29 +82,27 @@ Sita wanted black jeans size 40, 9123456789
 check
 summary
 ```
+🎤 Or send a voice note: "Ravi ki water purifier ammanu, 12999"
 📷 Or send a photo of a stock bill.
-`/dashboard` gives your private website login link.
 
 No Gemini key? Use commands: `/sale` `/want` `/stock` `/check` (see `/help`).
 
 ---
 
+## 🌐 Deploy on Render
+- Build: `pip install -r requirements.txt` · Start: `python main.py`
+- Environment: `TELEGRAM_TOKEN`, `BOT_USERNAME`, `GEMINI_API_KEY`, `PUBLIC_URL`, `DATABASE_URL`
+- Keep it awake: on **cron-job.org**, open `https://your-app.onrender.com/health` every 10 minutes
+
 ## 🗂️ Files
 ```
 main.py              start everything
-revive/core.py       the 3 money-finding jobs (business logic)
-revive/agent.py      Gemini AI agent (tools + bill photo reader)
-revive/bot.py        Telegram bot + daily 9 AM job
-revive/web.py        website routes
-revive/db.py         SQLite database
+revive/core.py       the 3 money-finding jobs, weekly report, OTP
+revive/agent.py      Gemini agent (tools, bill photos, voice notes)
+revive/bot.py        Telegram bot + 9 AM daily and Sunday weekly jobs
+revive/web.py        website routes + owner login
+revive/db.py         database (SQLite on laptop, Postgres online)
+revive/wa.py         optional WhatsApp auto-send
+revive/tg.py         sends login codes on Telegram
 revive/templates/    website pages
 ```
-
-## 🌐 Put it online (free)
-1. Push this folder to GitHub (the `.env` file is ignored, good).
-2. On **render.com** → New → Web Service → pick the repo.
-   - Build: `pip install -r requirements.txt`  - Start: `python main.py`
-   - Add your `.env` values under **Environment**, and set `PUBLIC_URL` to your Render link.
-
-⚠️ Free Render sleeps when idle and resets the database on redeploy, so use it for demos.
-For real shops, use a small paid server (or Railway / a VPS) so the bot runs 24/7.

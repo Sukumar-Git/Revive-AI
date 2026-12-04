@@ -8,6 +8,8 @@ TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 BOT_USERNAME = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
+# If a model fails (not found, quota, busy), the agent tries the next one automatically.
+GEMINI_FALLBACKS = [m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.6-flash,gemini-2.5-flash").split(",") if m.strip()]
 PUBLIC_URL = os.getenv("PUBLIC_URL", "http://localhost:8000").strip().rstrip("/")
 DB_PATH = os.getenv("DB_PATH", "revive.db")              # used when DATABASE_URL is empty (SQLite)
 DATABASE_URL = os.getenv("DATABASE_URL", "").strip()      # Supabase/Postgres link (keeps data forever)
@@ -19,6 +21,9 @@ WHATSAPP_TOKEN = os.getenv("WHATSAPP_TOKEN", "").strip()
 WHATSAPP_PHONE_ID = os.getenv("WHATSAPP_PHONE_ID", "").strip()
 WHATSAPP_TEMPLATE = os.getenv("WHATSAPP_TEMPLATE", "").strip()   # approved template name (needed to message customers first)
 WHATSAPP_LANG = os.getenv("WHATSAPP_LANG", "en").strip()
+
+# Optional: your own Telegram ID (send /myid to the bot). You get an alert when the AI is down.
+ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", "0") or 0)
 
 DEAD_DAYS = int(os.getenv("DEAD_DAYS", "60"))            # days on shelf = dead stock
 DEAD_DISCOUNT = int(os.getenv("DEAD_DISCOUNT", "15"))    # % off for clearance offers

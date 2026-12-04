@@ -1,64 +1,136 @@
 {% extends "base.html" %}
-{% block title %}Revive AI - Find the hidden money in your shop{% endblock %}
 {% block nav %}
-  <a href="#how">How it works</a>
-  <a href="#price">Price</a>
+  <a href="#leaks">What it finds</a><a href="#calc">Your numbers</a><a href="#faq">Questions</a>
   <a href="/signin">Owner login</a>
-  <a class="btn btn-sm" href="/demo">Live demo</a>
+  <a class="btn btn-sm" href="#demo">Try the demo</a>
 {% endblock %}
 {% block body %}
-<section class="hero">
-  <div class="wrap hero-in">
-    <div>
-      <span class="pill">AI agent for local shops</span>
-      <h1>Your shop is losing money<br><em>every single day.</em></h1>
-      <p class="lead">Customers who asked for an item you didn't have. Old customers whose AC needs service.
-        Stock that's been on the shelf for months. Revive AI finds all of it, writes the WhatsApp message,
-        and you just tap <b>Send</b>.</p>
-      <div class="cta">
-        {% if config.BOT_USERNAME %}
-        <a class="btn" href="https://t.me/{{ config.BOT_USERNAME }}?start=web">Start free on Telegram</a>
-        {% endif %}
-        <a class="btn btn-ghost" href="/demo">See the live demo →</a>
-      </div>
+<main>
+<section class="hero"><div class="wrap hero-in">
+  <div>
+    <h1>Find the money your shop <mark>forgot</mark>.</h1>
+    <p class="lede">Every shop loses sales it never sees: the customer who asked for something you didn't have, the purifier that is due for service, the stock sitting on the shelf. Revive AI notices them and tells you who to message.</p>
+    <div class="cta-row">
+      <a class="btn" href="#demo">Try the live demo</a>
+      {% if config.BOT_USERNAME %}<a class="btn btn-ghost" href="https://t.me/{{ config.BOT_USERNAME }}" target="_blank" rel="noopener">Start on Telegram</a>
+      {% else %}<a class="btn btn-ghost" href="/signin">Owner login</a>{% endif %}
     </div>
-    <div class="phone">
-      <div class="msg bot">☀️ <b>Good morning!</b> Here's today's hidden money 👇</div>
-      <div class="msg card"><b>🎯 Lost sale - item now in stock</b><br>👤 Sita · 💰 ₹1,299
-        <div class="mini">"Hi Sita! The Black Jeans size 40 you asked for is now in stock..."</div>
-        <span class="chip">📲 Send on WhatsApp</span></div>
-      <div class="msg card"><b>🛠️ Service due</b><br>👤 Ravi · Water purifier · 💰 ₹800
-        <span class="chip">📲 Send on WhatsApp</span></div>
-      <div class="msg me">Sold AC to Lakshmi 98765 00011, 34000</div>
-      <div class="msg bot">✅ Saved! I'll remind her about service on 2 Jun 2027.</div>
+    <small>You talk to it on Telegram, in Telugu, Hindi or English. You tap once to send the WhatsApp message.</small>
+  </div>
+  <div class="slip" id="slip" aria-label="Example of a bill book page">
+    <div class="slip-head"><b>Today's book</b><span>Sri Lakshmi Electronics</span></div>
+    <div class="entry"><span>Ramesh: RO service due</span><em>+₹500</em></div>
+    <div class="entry"><span>Sita: jeans 40 came</span><em>+₹1,299</em></div>
+    <div class="entry"><span>Old heater: 15% off</span><em>+₹2,082</em></div>
+    <div class="slip-total"><div class="stamp">REVIVED ₹3,881</div></div>
+  </div>
+</div></section>
+
+<div class="ticker" aria-hidden="true"><div class="ticker-track">
+  {% for r in range(2) %}
+  <span>Ramesh booked RO service<b>+₹500</b></span><span>Sita bought black jeans<b>+₹1,299</b></span>
+  <span>Orient heater cleared<b>+₹2,082</b></span><span>Lakshmi booked AC service<b>+₹900</b></span>
+  <span>Kanchipuram saree sold<b>+₹8,900</b></span><span>Redmi Note 13 sold<b>+₹17,999</b></span>
+  <span>Water heater service<b>+₹400</b></span><span>Bridal lehenga sold<b>+₹32,000</b></span>
+  {% endfor %}
+</div></div>
+
+<section class="sec" id="leaks"><div class="wrap">
+  <h2>Three places a shop quietly loses money</h2>
+  <p class="intro">One assistant watches all three, every morning, and sends you a short list.</p>
+  <div class="leaks">
+    <article class="leak"><span class="tag">Lost sales</span>
+      <h3>Someone asked. You didn't have it.</h3>
+      <p>You say "next week". They go to the shop next door. Revive AI writes the request in your book, and the day that item arrives it prepares the message.</p>
+      <div class="bubble">Hi Sita, the black jeans in size 40 you asked about are now in stock at ₹1,299. Shall I keep a pair for you?<i>10:42</i></div>
+      <p class="num">Average win: ₹1,200 to ₹20,000 a customer</p>
+    </article>
+    <article class="leak l2"><span class="tag">After-sales</span>
+      <h3>Service is due. Nobody remembers.</h3>
+      <p>RO filters at 90 days, AC at 180. A reminder brings the customer back, and the service fee with them.</p>
+    </article>
+    <article class="leak l3"><span class="tag">Dead stock</span>
+      <h3>It has sat there 60 days.</h3>
+      <p>Revive AI suggests a clearance price and writes the offer for your WhatsApp status.</p>
+    </article>
+  </div>
+</div></section>
+
+<section class="sec tint" id="how"><div class="wrap">
+  <h2>A day with it</h2>
+  <div class="steps">
+    <div class="step"><div class="n">1</div><h3>Tell it, however you like</h3><p>Type "sold purifier to Ravi 98480...", send a voice note in Telugu, or photograph your supplier's bill. It writes the entries.</p></div>
+    <div class="step"><div class="n">2</div><h3>It checks every morning</h3><p>At 9 AM it compares sales, requests and stock and sends you cards: who to message and what to say.</p></div>
+    <div class="step"><div class="n">3</div><h3>You tap once</h3><p>"Send on WhatsApp" opens the chat with the message filled in. Tap Sold when they buy and the money shows on your dashboard.</p></div>
+  </div>
+</div></section>
+
+<section class="sec" id="calc"><div class="wrap">
+  <h2>What could it find in your shop?</h2>
+  <p class="intro">Move the sliders to match a normal month. This is an estimate, not a promise.</p>
+  <div class="calc">
+    <div class="calc-in">
+      <label>Customers who ask for something you don't have <output id="o1">20</output><input type="range" id="c1" min="0" max="100" value="20"></label>
+      <label>Average value of that sale (₹) <output id="o2">1500</output><input type="range" id="c2" min="200" max="30000" step="100" value="1500"></label>
+      <label>Customers due for service <output id="o3">15</output><input type="range" id="c3" min="0" max="100" value="15"></label>
+      <label>Service charge (₹) <output id="o4">500</output><input type="range" id="c4" min="100" max="3000" step="50" value="500"></label>
+      <label>Stock stuck on the shelf (₹) <output id="o5">40000</output><input type="range" id="c5" min="0" max="500000" step="5000" value="40000"></label>
+    </div>
+    <div class="calc-out" aria-live="polite">
+      <div class="ln"><span>Lost sales won back</span><span id="r1">₹0</span></div>
+      <div class="ln"><span>Service visits booked</span><span id="r2">₹0</span></div>
+      <div class="ln"><span>Dead stock cleared</span><span id="r3">₹0</span></div>
+      <div class="ln tot"><span>A month</span><span id="rt">₹0</span></div>
+      <div class="ln"><span>Revive AI costs</span><span>₹499</span></div>
+      <small>We assume you win back 1 in 4 lost sales, 4 in 10 service reminders, and clear 15% of stuck stock in a month. Your results will be different.</small>
     </div>
   </div>
-</section>
+</div></section>
 
-<section class="wrap three">
-  <div class="feat"><span class="ic">🎯</span><h3>Lost sales, caught</h3>
-    <p>"Someone wanted size-40 black jeans." The moment that stock arrives, Revive AI tells that customer.</p></div>
-  <div class="feat"><span class="ic">🛠️</span><h3>After-sales income</h3>
-    <p>Purifier filters, AC service, battery checks. It reminds old customers at the right time and books the visit.</p></div>
-  <div class="feat"><span class="ic">📦</span><h3>Dead stock, cleared</h3>
-    <p>Items stuck 60+ days get a smart clearance offer you can share to WhatsApp status and groups.</p></div>
-</section>
-
-<section id="how" class="wrap how">
-  <h2>Works on the phone you already use</h2>
-  <ol class="steps">
-    <li><b>Tell it like a friend.</b> Type or snap a bill photo in Telegram, in English, Telugu or Hindi.</li>
-    <li><b>The agent works every morning.</b> It checks sales, requests and stock, and finds the money.</li>
-    <li><b>You tap Send.</b> Messages open in WhatsApp, ready to go. Mark "Sold" and watch your revived ₹ grow.</li>
-  </ol>
-</section>
-
-<section id="price" class="wrap price">
-  <div class="price-card">
-    <h2>₹499 <small>/ month</small></h2>
-    <p>One service booking or one cleared item usually covers the whole month.</p>
-    <ul><li>Telegram assistant + web dashboard</li><li>Bill photo reading</li><li>Unlimited customers & items</li></ul>
-    <a class="btn" href="/demo">Try the demo</a>
+<section class="sec tint" id="demo"><div class="wrap">
+  <h2>Pick a shop and play with it</h2>
+  <p class="intro">Each demo has real-looking sales, stock and requests. Add a customer request, bring new stock, or skip 30 days ahead and watch the agent react.</p>
+  <div class="picker">
+    {% set icons = {"electronics":"🔌","fashion":"🥻","mobile":"📱"} %}
+    {% for k, v in demo_shops.items() %}
+    <a class="pick" href="/demo?shop={{ k }}"><div class="ic">{{ icons[k] }}</div><h3>{{ v[1].replace(" (Demo)", "") }}</h3><p>{{ v[2] }}</p><div class="go">Open this demo</div></a>
+    {% endfor %}
   </div>
-</section>
+</div></section>
+
+<section class="sec" id="features"><div class="wrap">
+  <h2>Built for a shop counter, not an office</h2>
+  <div class="rows">
+    <div><b>Telugu, Hindi and English voice notes</b><span>Hold the mic, say what happened, and it is saved.</span></div>
+    <div><b>Photo of a bill becomes stock</b><span>Snap the supplier bill. Items, quantities and prices are added. Undo with one tap.</span></div>
+    <div><b>One tap to WhatsApp</b><span>The chat opens with the right number and the message already typed.</span></div>
+    <div><b>Sunday report</b><span>Every Sunday evening you get what was won, what is waiting, and what customers keep asking for.</span></div>
+    <div><b>Log in with a Telegram code</b><span>No passwords. The website sends a 6-digit code to your Telegram.</span></div>
+    <div><b>Your data stays</b><span>Saved in a permanent database. Download any list as a spreadsheet.</span></div>
+  </div>
+</div></section>
+
+<section class="sec tint" id="price"><div class="wrap">
+  <h2>Priced like a shop expense</h2>
+  <div class="memo">
+    <h3><span>Cash memo</span><span>Revive AI</span></h3>
+    <ul><li><span>Telegram assistant</span><span>included</span></li><li><span>Website dashboard</span><span>included</span></li>
+      <li><span>Morning check and Sunday report</span><span>included</span></li><li><span>Voice and bill photos</span><span>included</span></li></ul>
+    <div class="price">₹499 <small>a month</small></div>
+    <a class="btn btn-gold" href="#demo">Try the demo first</a>
+  </div>
+</div></section>
+
+<section class="sec" id="faq"><div class="wrap">
+  <h2>Questions shop owners ask</h2>
+  <div class="faq">
+    <details><summary>Do my customers need to install anything?</summary><p>No. They only get a normal WhatsApp message from your number. You are the only one using Revive AI.</p></details>
+    <details><summary>Does it send messages by itself?</summary><p>By default you tap "Send on WhatsApp" yourself, so nothing goes out without you. Automatic sending can be switched on later with the WhatsApp Business API.</p></details>
+    <details><summary>I am not good with computers.</summary><p>If you can send a voice note on Telegram, you can use it. The website is only for looking at your numbers.</p></details>
+    <details><summary>Where is my data kept?</summary><p>In a secured Postgres database. Only your login can open your shop, and you can download your lists any time.</p></details>
+    <details><summary>What if the AI is busy?</summary><p>It switches to a backup model automatically. If all are busy it tells you, keeps your message, and you can tap Retry or use the simple commands.</p></details>
+  </div>
+</div></section>
+</main>
+<footer class="foot"><div class="wrap"><span>Revive AI. Finds the hidden money in local shops.</span><span>Made in Andhra Pradesh</span></div></footer>
 {% endblock %}

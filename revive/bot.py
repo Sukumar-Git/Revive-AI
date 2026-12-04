@@ -3,9 +3,10 @@ import asyncio
 import html
 import re
 import logging
+import time
 from datetime import time as dtime
 
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update)
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
@@ -18,6 +19,14 @@ KIND = {
     "lost": ("🎯", "Lost sale - item now in stock"),
     "dead": ("📦", "Dead stock - clearance offer"),
 }
+
+MENU = ReplyKeyboardMarkup(
+    [["🔍 Find money", "📊 Summary"], ["📦 Stock", "🎯 Waiting"], ["🌐 Dashboard", "❓ Help"]],
+    resize_keyboard=True, input_field_placeholder="Type: Sold purifier to Ravi 98765...")
+MENU_MAP = {"🔍 Find money": "check", "📊 Summary": "summary", "📦 Stock": "stock",
+            "🎯 Waiting": "wants", "🌐 Dashboard": "dashboard", "❓ Help": "help"}
+PAGE = 6          # cards sent at once
+_last_alert = [0.0]
 
 HELP = """<b>How to use Revive AI</b>
 
@@ -33,10 +42,16 @@ Or use commands (commas between parts):
    (name, phone, product, price, service days)
 /want Sita, 9123456789, black jeans 40
 /stock Black jeans 40, 10, 1299
-   (item, qty, price)
+   (item, qty, price - adds stock)
 
 /check - find money now
+/pending - actions waiting for you
 /summary - your numbers
+/stock - what is on your shelf
+/wants - customers waiting for items
+/sales - recent sales
+/dead - stock stuck 60+ days
+/top - most asked items
 /dashboard - open your website dashboard
 /myid - your login ID for the website (OTP login)
 /name Sri Lakshmi Stores - set shop name
@@ -58,9 +73,8 @@ def _shop(update: Update) -> int:
     return chat.id
 
 
-async def send_cards(bot, shop_id: int) -> int:
-    """Send every new action as a card with WhatsApp + Sold/Skip buttons."""
-    acts = core.pending_actions(shop_id, only_new=True)
+async def _cards_for(bot, shop_id: int, acts: list):
+    demo = core.is_demo(shop_id)
     for a in acts:
         icon, title = KIND.get(a["kind"], ("💡", "Action"))
         who = f"\n👤 {html.escape(a['customer'], quote=False)} {html.escape(a['phone'] or '', quote=False)}" if a["customer"] else ""
@@ -68,14 +82,22 @@ async def send_cards(bot, shop_id: int) -> int:
                 f"<i>{html.escape(a['message'], quote=False)}</i>")
         send_label = "📢 Share offer on WhatsApp" if a["kind"] == "dead" else "📲 Send on WhatsApp"
         done_label = "✅ Cleared" if a["kind"] == "dead" else "✅ Sold / Booked"
-        rows = [[InlineKeyboardButton(send_label, url=core.wa_link(a["phone"], a["message"]))]]
-        if wa.enabled() and a["phone"] and a["kind"] != "dead":
+        rows = [[InlineKeyboardButton(send_label, url=core.wa_link("" if demo else a["phone"], a["message"]))]]
+        if wa.enabled() and a["phone"] and a["kind"] != "dead" and not demo:
             rows.append([InlineKeyboardButton("🚀 Auto-send now", callback_data=f"send:{a['id']}")])
         rows.append([InlineKeyboardButton(done_label, callback_data=f"won:{a['id']}"),
                      InlineKeyboardButton("❌ Skip", callback_data=f"skipped:{a['id']}")])
-        kb = InlineKeyboardMarkup(rows)
-        await bot.send_message(shop_id, text, parse_mode="HTML", reply_markup=kb)
+        await bot.send_message(shop_id, text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+
+
+async def send_cards(bot, shop_id: int, only_new: bool = True) -> int:
+    """Send new actions as cards (max PAGE at a time)."""
+    allacts = core.pending_actions(shop_id, only_new=only_new)
+    acts = allacts[:PAGE]
+    await _cards_for(bot, shop_id, acts)
     core.mark_notified(shop_id, [a["id"] for a in acts])
+    if len(allacts) > PAGE:
+        await bot.send_message(shop_id, f"➕ {len(allacts) - PAGE} more waiting. Send /pending to see the next ones.")
     return len(acts)
 
 
@@ -87,7 +109,7 @@ async def start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "🛠️ Remind old customers when service is due\n"
         "🎯 Tell customers when the item they wanted arrives\n"
         "📦 Clear stock that is stuck on the shelf\n\n" + _help_text(),
-        parse_mode="HTML")
+        parse_mode="HTML", reply_markup=MENU)
 
 
 async def myid(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -170,28 +192,151 @@ async def want_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 async def stock_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     shop_id = _shop(update)
+    if not ctx.args:
+        rows = [r for r in core.list_stock(shop_id) if r["qty"] > 0]
+        if not rows:
+            await update.message.reply_text("📦 No stock yet. Add some: /stock Black jeans 40, 10, 1299\nOr send a photo of your bill.")
+            return
+        lines = [f"{'⚠️' if r['dead'] else '•'} {html.escape(r['item'], quote=False)} - {r['qty']} pcs, "
+                 f"{core.rupees(r['price'])}, {r['age']}d on shelf" for r in rows[-25:]]
+        extra = f"\n(showing last 25 of {len(rows)})" if len(rows) > 25 else ""
+        await update.message.reply_text("📦 <b>Your stock</b>  (⚠️ = stuck 60+ days)\n" + "\n".join(lines) + extra,
+                                        parse_mode="HTML")
+        return
     p = _parts(ctx, 3)
     if not p:
-        await update.message.reply_text("Usage: /stock Black jeans 40, 10, 1299")
+        await update.message.reply_text("To add: /stock Black jeans 40, 10, 1299\nTo see your shelf: just /stock")
         return
     await update.message.reply_text("📦 " + core.add_stock(shop_id, p[0], _num(p[1]), _num(p[2])))
     await send_cards(ctx.bot, shop_id)
 
 
+async def pending_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    shop_id = _shop(update)
+    acts = core.pending_actions(shop_id)
+    if not acts:
+        await update.message.reply_text("✅ Nothing waiting. Send /check to look again.")
+        return
+    core.mark_notified(shop_id, [a["id"] for a in acts[:PAGE]])  # these are shown now
+    await _cards_for(ctx.bot, shop_id, acts[:PAGE])
+    if len(acts) > PAGE:
+        await update.message.reply_text(f"➕ {len(acts) - PAGE} more. Mark these Sold/Skip, then send /pending again.")
+
+
+async def wants_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    rows = [r for r in core.list_requests(_shop(update)) if r["status"] == "open"]
+    if not rows:
+        await update.message.reply_text("🎯 Nobody is waiting for an item right now.")
+        return
+    await update.message.reply_text("🎯 <b>Customers waiting</b>\n" + "\n".join(
+        f"• {html.escape(r['customer'], quote=False)} wants {html.escape(r['item'], quote=False)} ({r['asked_on']})"
+        for r in rows[:25]), parse_mode="HTML")
+
+
+async def sales_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    rows = core.list_sales(_shop(update))[:12]
+    if not rows:
+        await update.message.reply_text("🧾 No sales saved yet. Try: Sold purifier to Ravi 9876543210")
+        return
+    await update.message.reply_text("🧾 <b>Recent sales</b>\n" + "\n".join(
+        f"• {html.escape(r['customer'], quote=False)} - {html.escape(r['product'], quote=False)} "
+        f"{core.rupees(r['amount'])} ({r['sold_on']})" + (f", service {r['due']}" if r["due"] else "")
+        for r in rows), parse_mode="HTML")
+
+
+async def dead_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    rows = [r for r in core.list_stock(_shop(update)) if r["dead"]]
+    if not rows:
+        await update.message.reply_text(f"📦 Nothing stuck for {config.DEAD_DAYS}+ days. 👍")
+        return
+    await update.message.reply_text(f"📦 <b>Stuck {config.DEAD_DAYS}+ days</b>\n" + "\n".join(
+        f"• {html.escape(r['item'], quote=False)} - {r['qty']} pcs, {r['age']} days" for r in rows[:25])
+        + "\n\nSend /check and I'll make clearance offers.", parse_mode="HTML")
+
+
+async def top_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    top = core.stats(_shop(update))["top_asked"]
+    if not top:
+        await update.message.reply_text("🔥 No customer requests saved yet.")
+        return
+    await update.message.reply_text("🔥 <b>Most asked items</b>\n" + "\n".join(
+        f"• {html.escape(t['item'], quote=False)} - {t['n']}x" for t in top), parse_mode="HTML")
+
+
 # ---------- free text + photos (AI) ----------
+FAIL_TEXT = {
+    "quota": "⏳ The AI has hit its free limit for now.",
+    "busy": "⏳ The AI is very busy right now.",
+    "key": "🔑 The AI is not connected properly (key problem). The admin needs to check the Gemini key.",
+    "partial": "⚠️ I saved your entry, but couldn't finish my reply. Send /summary to check.",
+}
+
+
+async def _ai_failed(update, ctx, e, kind, payload):
+    reason = getattr(e, "reason", "busy")
+    log.warning("AI unavailable (%s)", reason)
+    text = FAIL_TEXT.get(reason, FAIL_TEXT["busy"])
+    kb = None
+    if reason in ("quota", "busy"):
+        ctx.user_data["retry"] = (kind, payload)
+        text += "\nYour message is saved. Tap Retry in a minute, or use /sale /want /stock."
+        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Retry", callback_data="retry:0")]])
+    await update.effective_message.reply_text(text, reply_markup=kb)
+    # tell the admin (at most once every 30 minutes)
+    if config.ADMIN_CHAT_ID and reason != "partial" and time.time() - _last_alert[0] > 1800:
+        _last_alert[0] = time.time()
+        try:
+            await ctx.bot.send_message(config.ADMIN_CHAT_ID, f"🚨 Revive AI: all Gemini models failed ({reason}). "
+                                       f"Shop {update.effective_chat.id} could not be served.")
+        except Exception:
+            log.exception("admin alert failed")
+
+
+async def _run_text(update, ctx, text):
+    shop_id = update.effective_chat.id
+    await ctx.bot.send_chat_action(shop_id, "typing")
+    try:
+        reply = await asyncio.to_thread(agent.ask, shop_id, text)
+    except agent.AIUnavailable as e:
+        await _ai_failed(update, ctx, e, "text", text)
+        return
+    except Exception:
+        log.exception("agent failed")
+        await update.effective_message.reply_text("⚠️ Something went wrong. Please try again, or use /sale /want /stock.")
+        return
+    await update.effective_message.reply_text(reply)
+    await send_cards(ctx.bot, shop_id)
+
+
+async def _run_voice(update, ctx, data, mime):
+    shop_id = update.effective_chat.id
+    await ctx.bot.send_chat_action(shop_id, "typing")
+    try:
+        reply = await asyncio.to_thread(agent.ask_voice, shop_id, data, mime)
+    except agent.AIUnavailable as e:
+        await _ai_failed(update, ctx, e, "voice", (data, mime))
+        return
+    except Exception:
+        log.exception("voice failed")
+        await update.effective_message.reply_text("⚠️ Couldn't understand that voice note. Please try again or type it.")
+        return
+    await update.effective_message.reply_text(reply)
+    await send_cards(ctx.bot, shop_id)
+
+
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     shop_id = _shop(update)
+    text = update.message.text.strip()
+    cmd = MENU_MAP.get(text)
+    if cmd:                                    # a menu button was tapped
+        ctx.args = []
+        await {"check": check, "summary": summary, "stock": stock_cmd, "wants": wants_cmd,
+               "dashboard": dashboard, "help": help_cmd}[cmd](update, ctx)
+        return
     if not agent.enabled():
         await update.message.reply_text(_help_text(), parse_mode="HTML")
         return
-    await ctx.bot.send_chat_action(shop_id, "typing")
-    try:
-        reply = await asyncio.to_thread(agent.ask, shop_id, update.message.text)
-    except Exception:
-        log.exception("agent failed")
-        reply = "⚠️ AI is busy right now. Please try again, or use /sale /want /stock."
-    await update.message.reply_text(reply)
-    await send_cards(ctx.bot, shop_id)
+    await _run_text(update, ctx, text)
 
 
 async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -204,14 +349,22 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f = await update.message.photo[-1].get_file()
         data = bytes(await f.download_as_bytearray())
         items = await asyncio.to_thread(agent.read_bill, data)
+    except agent.AIUnavailable as e:
+        await _ai_failed(update, ctx, e, "photo", None)
+        return
     except Exception:
         log.exception("bill failed")
         items = []
     if not items:
         await update.message.reply_text("😕 Couldn't read that bill. Try a clearer photo, or use /stock.")
         return
-    lines = [core.add_stock(shop_id, i["item"], _num(i.get("qty"), 1), _num(i.get("price"))) for i in items]
-    await update.message.reply_text("✅ Added from bill:\n" + "\n".join("• " + l for l in lines))
+    lines, ids = [], []
+    for i in items:
+        msg, sid = core.add_stock_with_id(shop_id, i["item"], _num(i.get("qty"), 1), _num(i.get("price")))
+        lines.append(msg)
+        ids.append(str(sid))
+    kb = InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Undo this import", callback_data="undo:" + ",".join(ids))]])
+    await update.message.reply_text("✅ Added from bill:\n" + "\n".join("• " + l for l in lines), reply_markup=kb)
     await send_cards(ctx.bot, shop_id)
 
 
@@ -224,17 +377,23 @@ async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if media and media.file_size and media.file_size > 10_000_000:
         await update.message.reply_text("🎤 That voice note is too long. Please keep it under 1 minute.")
         return
-    await ctx.bot.send_chat_action(shop_id, "typing")
     try:
         f = await media.get_file()
         data = bytes(await f.download_as_bytearray())
-        mime = getattr(media, "mime_type", None) or "audio/ogg"
-        reply = await asyncio.to_thread(agent.ask_voice, shop_id, data, mime)
     except Exception:
-        log.exception("voice failed")
-        reply = "⚠️ Couldn't understand that voice note. Please try again or type it."
-    await update.message.reply_text(reply)
-    await send_cards(ctx.bot, shop_id)
+        log.exception("voice download failed")
+        await update.message.reply_text("⚠️ Couldn't download that voice note. Please try again.")
+        return
+    await _run_voice(update, ctx, data, getattr(media, "mime_type", None) or "audio/ogg")
+
+
+async def error_handler(update, ctx: ContextTypes.DEFAULT_TYPE):
+    log.error("Unhandled error", exc_info=ctx.error)
+    try:
+        if isinstance(update, Update) and update.effective_chat:
+            await ctx.bot.send_message(update.effective_chat.id, "⚠️ Something went wrong on my side. Please try again.")
+    except Exception:
+        pass
 
 
 def _without_send(markup):
@@ -248,9 +407,26 @@ def _without_send(markup):
 async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
-    status, aid = q.data.split(":")
+    status, aid = q.data.split(":", 1)
+    if status == "retry":
+        saved = ctx.user_data.pop("retry", None)
+        if not saved:
+            await q.edit_message_text("Nothing to retry. Please send it again.")
+            return
+        await q.edit_message_reply_markup(None)
+        kind, payload = saved
+        if kind == "text":
+            await _run_text(update, ctx, payload)
+        elif kind == "voice":
+            await _run_voice(update, ctx, *payload)
+        return
+    if status == "undo":
+        n = core.delete_stock(q.message.chat.id, [i for i in aid.split(",") if i.isdigit()])
+        await q.edit_message_text(f"↩️ Undone. Removed {n} item(s) from stock.")
+        return
+    aid = int(aid) if aid.isdigit() else 0
     if status == "send":
-        a = core.get_action(q.message.chat.id, int(aid))
+        a = core.get_action(q.message.chat.id, aid)
         if not a or a["status"] != "pending":
             return
         ok, detail = await asyncio.to_thread(wa.send, a["phone"], a["message"])
@@ -258,7 +434,7 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(q.message.text_html + note, parse_mode="HTML",
                                   reply_markup=q.message.reply_markup if not ok else _without_send(q.message.reply_markup))
         return
-    a = core.set_action(q.message.chat.id, int(aid), status)
+    a = core.set_action(q.message.chat.id, aid, status)
     if not a:
         return
     tag = (f"\n\n✅ <b>Done - {core.rupees(a['value'])} revived!</b>" if a["status"] == "won"
@@ -292,7 +468,18 @@ def build_bot():
     if not config.TELEGRAM_TOKEN:
         log.warning("No TELEGRAM_TOKEN - bot is off (website still works).")
         return None
-    app = Application.builder().token(config.TELEGRAM_TOKEN).build()
+    async def post_init(application):
+        try:
+            await application.bot.set_my_commands([
+                BotCommand("check", "Find money now"), BotCommand("pending", "Actions waiting"),
+                BotCommand("summary", "Your numbers"), BotCommand("stock", "Your shelf / add stock"),
+                BotCommand("wants", "Customers waiting"), BotCommand("sales", "Recent sales"),
+                BotCommand("dead", "Stuck stock"), BotCommand("top", "Most asked items"),
+                BotCommand("dashboard", "Open website dashboard"), BotCommand("help", "How to use")])
+        except Exception:
+            log.exception("set_my_commands failed")
+
+    app = Application.builder().token(config.TELEGRAM_TOKEN).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("myid", myid))
@@ -303,6 +490,12 @@ def build_bot():
     app.add_handler(CommandHandler("sale", sale_cmd))
     app.add_handler(CommandHandler("want", want_cmd))
     app.add_handler(CommandHandler("stock", stock_cmd))
+    app.add_handler(CommandHandler("pending", pending_cmd))
+    app.add_handler(CommandHandler("wants", wants_cmd))
+    app.add_handler(CommandHandler("sales", sales_cmd))
+    app.add_handler(CommandHandler("dead", dead_cmd))
+    app.add_handler(CommandHandler("top", top_cmd))
+    app.add_error_handler(error_handler)
     app.add_handler(CallbackQueryHandler(on_button))
     app.add_handler(MessageHandler(filters.PHOTO, on_photo))
     app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, on_voice))

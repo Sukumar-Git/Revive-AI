@@ -182,11 +182,12 @@ def set_action(shop_id: int, action_id: int, status: str):
 
 
 # ---------- the owner's inputs ----------
-def log_sale(shop_id, customer, product, phone="", amount=0, service_days=0, service_charge=0, days_ago=0) -> str:
+def log_sale(shop_id, customer, product, phone="", amount=0, service_days=0, service_charge=0, days_ago=0,
+             adjust_stock=True) -> str:
     amount, service_days, service_charge = int(amount or 0), int(service_days or 0), int(service_charge or 0)
     with conn() as c:
-        for s in c.execute("SELECT id,item,price FROM stock WHERE shop_id=? AND qty>0 ORDER BY added_on",
-                           (shop_id,)).fetchall():
+        for s in (c.execute("SELECT id,item,price FROM stock WHERE shop_id=? AND qty>0 ORDER BY added_on",
+                            (shop_id,)).fetchall() if adjust_stock else []):
             if match(s["item"], product):
                 c.execute("UPDATE stock SET qty=qty-1 WHERE id=?", (s["id"],))
                 amount = amount or s["price"]
@@ -213,16 +214,30 @@ def log_request(shop_id, customer, item, phone="", days_ago=0) -> str:
     return f"Noted: {customer} wants '{item}'. I'll tell them the moment it arrives."
 
 
-def add_stock(shop_id, item, qty, price, days_ago=0) -> str:
+def add_stock_with_id(shop_id, item, qty, price, days_ago=0):
+    """Returns (message, new stock row id)."""
     qty, price = int(qty or 0), int(price or 0)
     with conn() as c:
-        c.execute("INSERT INTO stock(shop_id,item,qty,price,added_on) VALUES(?,?,?,?,?)",
-                  (shop_id, item, qty, price, _day(days_ago)))
+        row = c.execute("INSERT INTO stock(shop_id,item,qty,price,added_on) VALUES(?,?,?,?,?) RETURNING id",
+                        (shop_id, item, qty, price, _day(days_ago))).fetchone()
         waiting = _lost_sale_actions(c, shop_id)
     msg = f"Stock added: {qty} x {item} at {rupees(price)}."
     if waiting:
         msg += f" {waiting} customer(s) were waiting for this - messages ready!"
-    return msg
+    return msg, row["id"]
+
+
+def add_stock(shop_id, item, qty, price, days_ago=0) -> str:
+    return add_stock_with_id(shop_id, item, qty, price, days_ago)[0]
+
+
+def delete_stock(shop_id, ids) -> int:
+    n = 0
+    with conn() as c:
+        for i in ids:
+            c.execute("DELETE FROM stock WHERE shop_id=? AND id=?", (shop_id, int(i)))
+            n += 1
+    return n
 
 
 # ---------- reports ----------
@@ -360,33 +375,90 @@ def otp_verify(shop_id: int, code: str):
     return None
 
 
-# ---------- demo data ----------
+# ---------- charts, feed, export ----------
+def is_demo(shop_id: int) -> bool:
+    return shop_id < 0
+
+
+def weekly_revived(shop_id: int, weeks: int = 8) -> list:
+    """Money revived per week, oldest first (for the bar chart)."""
+    with conn() as c:
+        rows = [(r["done_on"], r["value"]) for r in
+                c.execute("SELECT done_on, value FROM actions WHERE shop_id=? AND status='won' AND done_on IS NOT NULL",
+                          (shop_id,))]
+    t = today()
+    out = []
+    for i in range(weeks):
+        newest = 7 * (weeks - 1 - i)           # days ago, newest day of this week
+        lo, hi = t - timedelta(days=newest + 6), t - timedelta(days=newest)
+        total = sum(int(v or 0) for d, v in rows if lo <= date.fromisoformat(d) <= hi)
+        out.append({"label": f"{lo.day} {lo:%b}", "value": total})
+    return out
+
+
+def kind_breakdown(shop_id: int) -> dict:
+    out = {"service": 0, "lost": 0, "dead": 0}
+    with conn() as c:
+        for r in c.execute("SELECT kind, SUM(value) AS v FROM actions WHERE shop_id=? AND status='won' GROUP BY kind",
+                           (shop_id,)):
+            out[r["kind"]] = int(r["v"] or 0)
+    return out
+
+
+def _ago(day: str) -> str:
+    n = (today() - date.fromisoformat(day)).days
+    return "today" if n <= 0 else "yesterday" if n == 1 else f"{n} days ago"
+
+
+def activity(shop_id: int, limit: int = 9) -> list:
+    """A mixed feed of the latest things that happened in the shop."""
+    ev = []
+    with conn() as c:
+        for r in c.execute("SELECT * FROM sales WHERE shop_id=? ORDER BY sold_on DESC, id DESC LIMIT 6", (shop_id,)):
+            ev.append((r["sold_on"], "sale", f"Sold {r['product']} to {r['customer']}"))
+        for r in c.execute("SELECT * FROM requests WHERE shop_id=? ORDER BY asked_on DESC, id DESC LIMIT 6", (shop_id,)):
+            ev.append((r["asked_on"], "request", f"{r['customer']} asked for {r['item']}"))
+        for r in c.execute("SELECT * FROM stock WHERE shop_id=? ORDER BY added_on DESC, id DESC LIMIT 5", (shop_id,)):
+            ev.append((r["added_on"], "stock", f"{r['qty']} x {r['item']} added to stock"))
+        for r in c.execute("SELECT * FROM actions WHERE shop_id=? AND status='won' AND done_on IS NOT NULL "
+                           "ORDER BY done_on DESC, id DESC LIMIT 6", (shop_id,)):
+            who = r["customer"] or "Clearance offer"
+            ev.append((r["done_on"], "win", f"{who} brought in {rupees(r['value'])}"))
+    ev.sort(key=lambda e: e[0], reverse=True)
+    return [{"kind": k, "text": t, "when": _ago(d)} for d, k, t in ev[:limit]]
+
+
+def export_rows(shop_id: int, what: str):
+    """(header, rows) for a CSV download, or None."""
+    with conn() as c:
+        if what == "sales":
+            q = "SELECT customer,phone,product,amount,sold_on,service_days FROM sales WHERE shop_id=? ORDER BY sold_on DESC"
+            head = ["Customer", "Phone", "Product", "Amount", "Sold on", "Service every (days)"]
+        elif what == "requests":
+            q = "SELECT customer,phone,item,asked_on,status FROM requests WHERE shop_id=? ORDER BY id DESC"
+            head = ["Customer", "Phone", "Item wanted", "Asked on", "Status"]
+        elif what == "stock":
+            q = "SELECT item,qty,price,added_on FROM stock WHERE shop_id=? ORDER BY added_on"
+            head = ["Item", "Quantity", "Price", "Added on"]
+        else:
+            return None
+        return head, [list(dict(r).values()) for r in c.execute(q, (shop_id,))]
+
+
+def shift_dates(shop_id: int, days: int):
+    """Demo only: move every date back, as if `days` days had passed."""
+    spec = (("sales", "sold_on"), ("requests", "asked_on"), ("stock", "added_on"))
+    with conn() as c:
+        for table, col in spec:
+            for r in c.execute(f"SELECT id, {col} AS d FROM {table} WHERE shop_id=?", (shop_id,)).fetchall():
+                new = (date.fromisoformat(r["d"]) - timedelta(days=days)).isoformat()
+                c.execute(f"UPDATE {table} SET {col}=? WHERE id=?", (new, r["id"]))
+
+
+# ---------- demo data (lives in demo.py) ----------
 DEMO_ID = -1
 
 
-def seed_demo() -> str:
-    """Fresh demo shop for showing the website. Returns its login token."""
-    with conn() as c:
-        for t in ("sales", "requests", "stock", "actions"):
-            c.execute(f"DELETE FROM {t} WHERE shop_id=?", (DEMO_ID,))
-    shop = ensure_shop(DEMO_ID, "Sri Lakshmi Electronics & Fashion (Demo)")
-    d = DEMO_ID
-    add_stock(d, "Black Jeans size 40", 6, 1299, days_ago=3)
-    add_stock(d, "Red Silk Kurti", 5, 899, days_ago=82)
-    add_stock(d, "Bluetooth Speaker", 4, 1499, days_ago=70)
-    add_stock(d, "Cotton Saree", 12, 1199, days_ago=10)
-    add_stock(d, "Water Purifier RO", 3, 12999, days_ago=20)
-    log_sale(d, "Ravi", "Water Purifier RO", "9876543210", amount=12999, service_days=90, service_charge=800, days_ago=96)
-    log_sale(d, "Lakshmi", "Split AC 1.5 ton", "9876500011", amount=34000, service_days=180, service_charge=1200, days_ago=185)
-    log_sale(d, "Kiran", "Inverter Battery", "9988776655", amount=14500, service_days=180, days_ago=40)
-    log_sale(d, "Anil", "Cotton Saree", "9123400001", days_ago=2)
-    log_request(d, "Sita", "black jeans 40", "9123456789", days_ago=6)
-    log_request(d, "Manoj", "boAt earbuds", "9000011111", days_ago=4)
-    log_request(d, "Priya", "boat earbuds", "9000022222", days_ago=1)
-    log_request(d, "Divya", "kids school shoes size 3", "9000033333", days_ago=2)
-    run_check(d)
-    with conn() as c:  # a couple of past wins so the numbers look alive
-        for kind, cust, val in (("service", "Suresh", 800), ("lost", "Ramesh", 1499), ("lost", "Geetha", 2299)):
-            c.execute("""INSERT INTO actions(shop_id,kind,customer,message,value,status,notified,created_on,done_on)
-                         VALUES(?,?,?,?,?,'won',1,?,?)""", (d, kind, cust, "(past win)", val, _day(9), _day(8)))
-    return shop["token"]
+def seed_demo(kind: str = "electronics") -> str:
+    from . import demo
+    return demo.seed(kind)

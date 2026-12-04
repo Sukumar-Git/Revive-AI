@@ -1,6 +1,7 @@
 """The AI agent: Gemini reads the owner's message and calls the right tool."""
 import json
 import logging
+import time
 
 from . import config, core
 
@@ -30,8 +31,44 @@ def enabled() -> bool:
     return bool(config.GEMINI_API_KEY)
 
 
+# Models to try, in order. If one fails (not found, quota, busy) the next one is used.
+MODELS = list(dict.fromkeys([config.GEMINI_MODEL] + config.GEMINI_FALLBACKS))
+COOLDOWN = 180   # seconds to skip a model after it fails
+
 _client = None
-_chats = {}   # shop_id -> (chat, turns)
+_chats = {}       # shop_id -> (chat, turns, model)
+_bad_until = {}   # model -> time until we skip it
+_ran = {}         # shop_id -> how many tools have run (so a retry never saves the same thing twice)
+
+
+class AIUnavailable(Exception):
+    """Every Gemini model failed. `reason` is one of: key, quota, busy, partial."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _classify(e: Exception) -> str:
+    t = f"{type(e).__name__} {e}".lower()
+    if any(w in t for w in ("api key", "api_key", "unauthenticated", "permission_denied", "401", "403")):
+        return "key"
+    if any(w in t for w in ("429", "quota", "resource_exhausted", "rate limit")):
+        return "quota"
+    return "busy"
+
+
+def _worst(reasons: list) -> str:
+    for r in ("key", "quota", "busy"):
+        if r in reasons:
+            return r
+    return "busy"
+
+
+def _order() -> list:
+    now = time.time()
+    good = [m for m in MODELS if _bad_until.get(m, 0) <= now]
+    return good or MODELS   # if all are cooling down, just try them all again
 
 
 def _get_client():
@@ -49,14 +86,17 @@ def _tools(shop_id: int):
                  service_days: int = 0, service_charge: int = 0) -> str:
         """Save a sale. amount = price in rupees (0 if unknown). service_days = after how many
         days the product needs servicing (0 if never). service_charge = rupees for one service visit."""
+        _ran[shop_id] = _ran.get(shop_id, 0) + 1
         return core.log_sale(shop_id, customer, product, phone, amount, service_days, service_charge)
 
     def log_request(customer: str, item: str, phone: str = "") -> str:
         """Save an item a customer asked for that the shop did NOT have (a lost sale)."""
+        _ran[shop_id] = _ran.get(shop_id, 0) + 1
         return core.log_request(shop_id, customer, item, phone)
 
     def add_stock(item: str, qty: int, price: int) -> str:
         """Add new stock that arrived. price = selling price per piece in rupees."""
+        _ran[shop_id] = _ran.get(shop_id, 0) + 1
         return core.add_stock(shop_id, item, qty, price)
 
     def check_today() -> str:
@@ -74,19 +114,36 @@ def _tools(shop_id: int):
     return [log_sale, log_request, add_stock, check_today, shop_summary]
 
 
+def _fail(model: str, e: Exception):
+    _bad_until[model] = time.time() + COOLDOWN
+    log.warning("Gemini model %s failed (%s: %s). Trying the next model.", model, type(e).__name__, str(e)[:200])
+
+
 def _send(shop_id: int, message) -> str:
     from google.genai import types
 
-    chat, turns = _chats.get(shop_id, (None, 0))
-    if chat is None or turns > 30:  # fresh memory every 30 messages
-        chat = _get_client().chats.create(
-            model=config.GEMINI_MODEL,
-            config=types.GenerateContentConfig(system_instruction=RULES, tools=_tools(shop_id)),
-        )
-        turns = 0
-    resp = chat.send_message(message)
-    _chats[shop_id] = (chat, turns + 1)
-    return (resp.text or "Done ✅").strip()
+    reasons = []
+    for model in _order():
+        chat, turns, chat_model = _chats.get(shop_id, (None, 0, None))
+        if chat is None or turns > 30 or chat_model != model:   # new chat for a new model
+            chat = _get_client().chats.create(
+                model=model,
+                config=types.GenerateContentConfig(system_instruction=RULES, tools=_tools(shop_id)),
+            )
+            turns = 0
+        ran_before = _ran.get(shop_id, 0)
+        try:
+            resp = chat.send_message(message)
+        except Exception as e:
+            _chats.pop(shop_id, None)
+            _fail(model, e)
+            if _ran.get(shop_id, 0) > ran_before:   # something was already saved: do not repeat it
+                raise AIUnavailable("partial") from e
+            reasons.append(_classify(e))
+            continue
+        _chats[shop_id] = (chat, turns + 1, model)
+        return (resp.text or "Done ✅").strip()
+    raise AIUnavailable(_worst(reasons))
 
 
 def ask(shop_id: int, text: str) -> str:
@@ -114,11 +171,21 @@ Skip totals, taxes and anything that is not a product. If unreadable, return [].
 def read_bill(image: bytes, mime: str = "image/jpeg") -> list:
     from google.genai import types
 
-    resp = _get_client().models.generate_content(
-        model=config.GEMINI_MODEL,
-        contents=[types.Part.from_bytes(data=image, mime_type=mime), BILL_PROMPT],
-        config=types.GenerateContentConfig(response_mime_type="application/json"),
-    )
+    resp = None
+    reasons = []
+    for model in _order():
+        try:
+            resp = _get_client().models.generate_content(
+                model=model,
+                contents=[types.Part.from_bytes(data=image, mime_type=mime), BILL_PROMPT],
+                config=types.GenerateContentConfig(response_mime_type="application/json"),
+            )
+            break
+        except Exception as e:
+            _fail(model, e)
+            reasons.append(_classify(e))
+    if resp is None:
+        raise AIUnavailable(_worst(reasons))
     try:
         items = json.loads(resp.text or "[]")
         return [i for i in items if i.get("item") and int(i.get("qty") or 0) > 0]

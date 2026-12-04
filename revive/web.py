@@ -4,11 +4,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, Form, Request
-from fastapi.responses import RedirectResponse
+import csv
+import io
+import json
+
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import agent, config, core, db, tg, wa
+from . import agent, config, core, db, demo as demo_mod, tg, wa
 from .bot import build_bot
 
 log = logging.getLogger("revive.web")
@@ -53,22 +57,56 @@ def _home(anchor: str = "") -> RedirectResponse:
     return RedirectResponse("/" + (f"#{anchor}" if anchor else ""), status_code=303)
 
 
-@app.get("/")
-def home(request: Request):
-    shop = _shop(request)
-    if not shop:
-        return templates.TemplateResponse(request, "landing.html", {"ai": agent.enabled()})
+def _ctx(shop):
     sid = shop["id"]
-    return templates.TemplateResponse(request, "dashboard.html", {
-        "shop": shop,
-        "demo": sid == core.DEMO_ID,
+    isdemo = core.is_demo(sid)
+    weekly = core.weekly_revived(sid)
+    chart = {"weeks": weekly, "kinds": core.kind_breakdown(sid)}
+    return {
+        "shop": shop, "demo": isdemo, "sid": sid,
+        "demo_kind": demo_mod.kind_of(sid), "demo_shops": demo_mod.SHOPS,
         "s": core.stats(sid),
         "actions": core.pending_actions(sid),
         "stock": core.list_stock(sid),
         "requests": core.list_requests(sid),
         "sales": core.list_sales(sid),
+        "feed": core.activity(sid),
+        "chart_json": json.dumps(chart),
         "dead_days": config.DEAD_DAYS,
-    })
+        "bot_username": config.BOT_USERNAME,
+    }
+
+
+@app.get("/")
+def home(request: Request):
+    shop = _shop(request)
+    if not shop:
+        return templates.TemplateResponse(request, "landing.html", {"ai": agent.enabled(), "demo_shops": demo_mod.SHOPS})
+    return templates.TemplateResponse(request, "dashboard.html", _ctx(shop))
+
+
+@app.get("/api/stats")
+def api_stats(request: Request):
+    shop = _shop(request)
+    if not shop:
+        return JSONResponse({"error": "login"}, status_code=401)
+    sid = shop["id"]
+    return {"stats": core.stats(sid), "weeks": core.weekly_revived(sid), "kinds": core.kind_breakdown(sid),
+            "feed": core.activity(sid), "pending": len(core.pending_actions(sid))}
+
+
+@app.get("/export/{what}.csv")
+def export(request: Request, what: str):
+    shop = _shop(request)
+    data = core.export_rows(shop["id"], what) if shop else None
+    if not data:
+        return Response("Not found", status_code=404)
+    out = io.StringIO()
+    w = csv.writer(out)
+    w.writerow(data[0])
+    w.writerows(data[1])
+    return Response("\ufeff" + out.getvalue(), media_type="text/csv",
+                    headers={"Content-Disposition": f"attachment; filename=revive-{what}.csv"})
 
 
 @app.get("/login")
@@ -116,11 +154,20 @@ def signin_verify(request: Request, shop_id: str = Form(""), code: str = Form(""
 
 
 @app.get("/demo")
-def demo():
-    token = core.seed_demo()
+def demo(shop: str = "electronics"):
+    token = core.seed_demo(shop)
     resp = RedirectResponse("/", status_code=303)
     _set_login(resp, token, 60 * 60 * 2)
     return resp
+
+
+@app.post("/demo/simulate/{what}")
+def demo_simulate(request: Request, what: str):
+    shop = _shop(request)
+    if not shop or not core.is_demo(shop["id"]):
+        return JSONResponse({"error": "demo only"}, status_code=403)
+    msg = demo_mod.simulate(shop["id"], what)
+    return {"message": msg, "pending": len(core.pending_actions(shop["id"]))}
 
 
 @app.get("/logout")
@@ -161,12 +208,19 @@ def check(request: Request):
 
 @app.post("/action/{action_id}/{status}")
 def action(request: Request, action_id: int, status: str):
-    if shop := _shop(request):
-        core.set_action(shop["id"], action_id, status)
+    shop = _shop(request)
+    a = core.set_action(shop["id"], action_id, status) if shop else None
+    if request.headers.get("x-requested-with") == "fetch":
+        if not a:
+            return JSONResponse({"ok": False}, status_code=404)
+        return {"ok": True, "status": a["status"], "value": a["value"], "stats": core.stats(shop["id"]),
+                "weeks": core.weekly_revived(shop["id"]), "kinds": core.kind_breakdown(shop["id"]),
+                "feed": core.activity(shop["id"])}
     return _home("actions")
 
 
 @app.get("/health")
 def health():
     return {"ok": True, "bot": bool(config.TELEGRAM_TOKEN), "ai": agent.enabled(),
-            "db": "postgres" if db.IS_PG else "sqlite", "whatsapp_auto": wa.enabled()}
+            "db": "postgres" if db.IS_PG else "sqlite", "whatsapp_auto": wa.enabled(),
+            "models": agent.MODELS if agent.enabled() else []}

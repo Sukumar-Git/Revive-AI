@@ -7,6 +7,9 @@ load_dotenv()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 BOT_USERNAME = os.getenv("BOT_USERNAME", "").strip().lstrip("@")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
+# Extra keys (comma separated). If one key hits its free limit, the next key is used.
+GEMINI_API_KEYS = [k.strip() for k in ([GEMINI_API_KEY] + os.getenv("GEMINI_API_KEYS", "").split(",")) if k.strip()]
+GEMINI_API_KEYS = list(dict.fromkeys(GEMINI_API_KEYS))
 GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash").strip()
 # If a model fails (not found, quota, busy), the agent tries the next one automatically.
 GEMINI_FALLBACKS = [m.strip() for m in os.getenv("GEMINI_FALLBACK_MODELS", "gemini-3.6-flash,gemini-2.5-flash").split(",") if m.strip()]
@@ -24,6 +27,9 @@ WHATSAPP_LANG = os.getenv("WHATSAPP_LANG", "en").strip()
 
 # Optional: your own Telegram ID (send /myid to the bot). You get an alert when the AI is down.
 ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", "0") or 0)
+
+# Your own WhatsApp number, shown to shop owners when the AI is down (digits, e.g. 919876543210).
+OWNER_PHONE = "".join(ch for ch in os.getenv("OWNER_PHONE", "") if ch.isdigit())
 
 DEAD_DAYS = int(os.getenv("DEAD_DAYS", "60"))            # days on shelf = dead stock
 DEAD_DISCOUNT = int(os.getenv("DEAD_DISCOUNT", "15"))    # % off for clearance offers

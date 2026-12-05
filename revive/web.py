@@ -9,6 +9,7 @@ import io
 import json
 
 from fastapi.responses import JSONResponse, RedirectResponse, Response
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -20,9 +21,24 @@ HERE = Path(__file__).parent
 COOKIE = "revive_token"
 
 
+async def _keep_awake():
+    """Ping our own public address every 10 min so Render's free server doesn't fall asleep."""
+    import asyncio, httpx
+    while True:
+        await asyncio.sleep(600)
+        try:
+            async with httpx.AsyncClient(timeout=20) as c:
+                await c.get(config.PUBLIC_URL + "/health")
+        except Exception:
+            pass
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    import asyncio
     db.init()
+    if config.PUBLIC_URL.startswith("https"):
+        keep = asyncio.create_task(_keep_awake())
     log.info("Database: %s", "Postgres (permanent)" if db.IS_PG else "SQLite file (resets on free hosting)")
     bot = build_bot()
     if bot:
@@ -31,6 +47,8 @@ async def lifespan(app: FastAPI):
         await bot.updater.start_polling(drop_pending_updates=True)
         log.info("Telegram bot is running.")
     yield
+    if config.PUBLIC_URL.startswith("https"):
+        keep.cancel()
     if bot:
         await bot.updater.stop()
         await bot.stop()
@@ -38,10 +56,30 @@ async def lifespan(app: FastAPI):
     db.close()
 
 
+class CachedStatic(StaticFiles):
+    async def get_response(self, path, scope):
+        r = await super().get_response(path, scope)
+        r.headers["Cache-Control"] = "public, max-age=86400"
+        return r
+
+
 app = FastAPI(title="Revive AI", lifespan=lifespan)
-app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+app.add_middleware(GZipMiddleware, minimum_size=800)
+
+
+@app.middleware("http")
+async def timing(request: Request, call_next):
+    import time as _t
+    t0 = _t.perf_counter()
+    resp = await call_next(request)
+    ms = (_t.perf_counter() - t0) * 1000
+    resp.headers["Server-Timing"] = f"app;dur={ms:.0f}"
+    if ms > 800:
+        log.warning("SLOW %s %s took %.0f ms", request.method, request.url.path, ms)
+    return resp
+app.mount("/static", CachedStatic(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
-templates.env.globals.update(rupees=core.rupees, wa_link=core.wa_link, config=config)
+templates.env.globals.update(rupees=core.rupees, wa_link=core.wa_link, config=config, fmt_day=core._fmt_day)
 
 
 def _set_login(resp, token: str, max_age: int):
@@ -58,19 +96,22 @@ def _home(anchor: str = "") -> RedirectResponse:
 
 
 def _ctx(shop):
+    with db.conn():           # ONE database connection for the whole page (much faster)
+        return _ctx_inner(shop)
+
+
+def _ctx_inner(shop):
     sid = shop["id"]
     isdemo = core.is_demo(sid)
-    weekly = core.weekly_revived(sid)
-    chart = {"weeks": weekly, "kinds": core.kind_breakdown(sid)}
+    chart = {"weeks": core.weekly_revived(sid)}
     return {
         "shop": shop, "demo": isdemo, "sid": sid,
-        "demo_kind": demo_mod.kind_of(sid), "demo_shops": demo_mod.SHOPS,
+        
         "s": core.stats(sid),
         "actions": core.pending_actions(sid),
         "stock": core.list_stock(sid),
         "requests": core.list_requests(sid),
         "sales": core.list_sales(sid),
-        "feed": core.activity(sid),
         "chart_json": json.dumps(chart),
         "dead_days": config.DEAD_DAYS,
         "bot_username": config.BOT_USERNAME,
@@ -81,7 +122,7 @@ def _ctx(shop):
 def home(request: Request):
     shop = _shop(request)
     if not shop:
-        return templates.TemplateResponse(request, "landing.html", {"ai": agent.enabled(), "demo_shops": demo_mod.SHOPS})
+        return templates.TemplateResponse(request, "landing.html", {"ai": agent.enabled()})
     return templates.TemplateResponse(request, "dashboard.html", _ctx(shop))
 
 
@@ -91,8 +132,8 @@ def api_stats(request: Request):
     if not shop:
         return JSONResponse({"error": "login"}, status_code=401)
     sid = shop["id"]
-    return {"stats": core.stats(sid), "weeks": core.weekly_revived(sid), "kinds": core.kind_breakdown(sid),
-            "feed": core.activity(sid), "pending": len(core.pending_actions(sid))}
+    with db.conn():
+        return {"stats": core.stats(sid), "weeks": core.weekly_revived(sid), "pending": len(core.pending_actions(sid))}
 
 
 @app.get("/export/{what}.csv")
@@ -154,8 +195,8 @@ def signin_verify(request: Request, shop_id: str = Form(""), code: str = Form(""
 
 
 @app.get("/demo")
-def demo(shop: str = "electronics"):
-    token = core.seed_demo(shop)
+def demo():
+    token = core.seed_demo()
     resp = RedirectResponse("/", status_code=303)
     _set_login(resp, token, 60 * 60 * 2)
     return resp
@@ -213,9 +254,9 @@ def action(request: Request, action_id: int, status: str):
     if request.headers.get("x-requested-with") == "fetch":
         if not a:
             return JSONResponse({"ok": False}, status_code=404)
-        return {"ok": True, "status": a["status"], "value": a["value"], "stats": core.stats(shop["id"]),
-                "weeks": core.weekly_revived(shop["id"]), "kinds": core.kind_breakdown(shop["id"]),
-                "feed": core.activity(shop["id"])}
+        with db.conn():
+            return {"ok": True, "status": a["status"], "value": a["value"], "stats": core.stats(shop["id"]),
+                    "weeks": core.weekly_revived(shop["id"])}
     return _home("actions")
 
 

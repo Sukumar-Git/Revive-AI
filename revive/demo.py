@@ -5,8 +5,6 @@ from .db import conn
 
 SHOPS = {
     "electronics": (-1, "Sri Lakshmi Electronics (Demo)", "Home appliances, RO and AC service"),
-    "fashion":     (-2, "Anjali Fashions & Boutique (Demo)", "Sarees, kurtis and festival wear"),
-    "mobile":      (-3, "Sai Mobiles (Demo)", "Phones, accessories and repairs"),
 }
 
 # stock: item, qty, price, days on shelf

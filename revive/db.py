@@ -4,6 +4,7 @@ Set DATABASE_URL to use Postgres. Leave it empty to use the local revive.db file
 One database holds many shops (each Telegram chat = one shop).
 """
 import sqlite3
+import threading
 from contextlib import contextmanager
 
 from . import config
@@ -87,7 +88,7 @@ def _get_pool():
     if _pool is None:
         from psycopg_pool import ConnectionPool
         _pool = ConnectionPool(
-            config.DATABASE_URL, min_size=1, max_size=5, open=True,
+            config.DATABASE_URL, min_size=2, max_size=8, open=True,
             check=ConnectionPool.check_connection,   # reconnect if the host dropped an idle connection
             # prepare_threshold=None: needed for Supabase's connection pooler
             kwargs={"row_factory": _row_factory, "prepare_threshold": None},
@@ -95,18 +96,32 @@ def _get_pool():
     return _pool
 
 
+_local = threading.local()
+
+
 @contextmanager
 def conn():
+    """One connection per thread at a time: nested calls reuse it (so a whole page = one checkout)."""
+    cur = getattr(_local, "c", None)
+    if cur is not None:
+        yield cur
+        return
     if IS_PG:
         with _get_pool().connection() as raw:   # commits on success, rolls back on error
-            yield _Conn(raw)
+            _local.c = _Conn(raw)
+            try:
+                yield _local.c
+            finally:
+                _local.c = None
     else:
         raw = sqlite3.connect(config.DB_PATH)
         raw.row_factory = sqlite3.Row
+        _local.c = _Conn(raw)
         try:
-            yield _Conn(raw)
+            yield _local.c
             raw.commit()
         finally:
+            _local.c = None
             raw.close()
 
 

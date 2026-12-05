@@ -4,6 +4,7 @@ import html
 import re
 import logging
 import time
+from urllib.parse import quote
 from datetime import time as dtime
 
 from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update)
@@ -27,6 +28,7 @@ MENU_MAP = {"🔍 Find money": "check", "📊 Summary": "summary", "📦 Stock":
             "🎯 Waiting": "wants", "🌐 Dashboard": "dashboard", "❓ Help": "help"}
 PAGE = 6          # cards sent at once
 _last_alert = [0.0]
+_known = set()
 
 HELP = """<b>How to use Revive AI</b>
 
@@ -69,7 +71,9 @@ def _help_text() -> str:
 def _shop(update: Update) -> int:
     chat = update.effective_chat
     name = chat.title or (update.effective_user.full_name + "'s Shop" if update.effective_user else "My Shop")
-    core.ensure_shop(chat.id, name)
+    if chat.id not in _known:          # only touch the database the first time we see a chat
+        core.ensure_shop(chat.id, name)
+        _known.add(chat.id)
     return chat.id
 
 
@@ -78,7 +82,8 @@ async def _cards_for(bot, shop_id: int, acts: list):
     for a in acts:
         icon, title = KIND.get(a["kind"], ("💡", "Action"))
         who = f"\n👤 {html.escape(a['customer'], quote=False)} {html.escape(a['phone'] or '', quote=False)}" if a["customer"] else ""
-        text = (f"{icon} <b>{title}</b>{who}\n💰 Worth {core.rupees(a['value'])}\n\n"
+        why = f"\n🗓 {html.escape(a['detail'], quote=False)}" if a.get("detail") else ""
+        text = (f"{icon} <b>{title}</b>{who}\n💰 Worth {core.rupees(a['value'])}{why}\n\n"
                 f"<i>{html.escape(a['message'], quote=False)}</i>")
         send_label = "📢 Share offer on WhatsApp" if a["kind"] == "dead" else "📲 Send on WhatsApp"
         done_label = "✅ Cleared" if a["kind"] == "dead" else "✅ Sold / Booked"
@@ -92,10 +97,10 @@ async def _cards_for(bot, shop_id: int, acts: list):
 
 async def send_cards(bot, shop_id: int, only_new: bool = True) -> int:
     """Send new actions as cards (max PAGE at a time)."""
-    allacts = core.pending_actions(shop_id, only_new=only_new)
+    allacts = await asyncio.to_thread(core.pending_actions, shop_id, only_new)
     acts = allacts[:PAGE]
     await _cards_for(bot, shop_id, acts)
-    core.mark_notified(shop_id, [a["id"] for a in acts])
+    await asyncio.to_thread(core.mark_notified, shop_id, [a["id"] for a in acts])
     if len(allacts) > PAGE:
         await bot.send_message(shop_id, f"➕ {len(allacts) - PAGE} more waiting. Send /pending to see the next ones.")
     return len(acts)
@@ -267,29 +272,54 @@ async def top_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 FAIL_TEXT = {
     "quota": "⏳ The AI has hit its free limit for now.",
     "busy": "⏳ The AI is very busy right now.",
-    "key": "🔑 The AI is not connected properly (key problem). The admin needs to check the Gemini key.",
+    "key": "🔑 The AI is not connected properly right now.",
     "partial": "⚠️ I saved your entry, but couldn't finish my reply. Send /summary to check.",
+    "off": "🤖 The AI is not switched on yet.",
 }
+_alerted = {}      # shop id -> time of last alert to the admin
+
+
+def _support_button():
+    if not config.OWNER_PHONE:
+        return None
+    return InlineKeyboardButton("💬 Contact support on WhatsApp",
+                                url=f"https://wa.me/{config.OWNER_PHONE}?text=" + quote("Hi, Revive AI is not replying."))
 
 
 async def _ai_failed(update, ctx, e, kind, payload):
     reason = getattr(e, "reason", "busy")
     log.warning("AI unavailable (%s)", reason)
     text = FAIL_TEXT.get(reason, FAIL_TEXT["busy"])
-    kb = None
-    if reason in ("quota", "busy"):
+    rows = []
+    if reason in ("quota", "busy") and kind in ("text", "voice"):
         ctx.user_data["retry"] = (kind, payload)
-        text += "\nYour message is saved. Tap Retry in a minute, or use /sale /want /stock."
-        kb = InlineKeyboardMarkup([[InlineKeyboardButton("🔁 Retry", callback_data="retry:0")]])
-    await update.effective_message.reply_text(text, reply_markup=kb)
-    # tell the admin (at most once every 30 minutes)
-    if config.ADMIN_CHAT_ID and reason != "partial" and time.time() - _last_alert[0] > 1800:
-        _last_alert[0] = time.time()
-        try:
-            await ctx.bot.send_message(config.ADMIN_CHAT_ID, f"🚨 Revive AI: all Gemini models failed ({reason}). "
-                                       f"Shop {update.effective_chat.id} could not be served.")
-        except Exception:
-            log.exception("admin alert failed")
+        text += "\nYour message is saved. Tap Retry in a minute."
+        rows.append([InlineKeyboardButton("🔁 Retry", callback_data="retry:0")])
+    if reason != "partial":
+        text += "\nYou can still use /sale, /want and /stock now."
+        if config.OWNER_PHONE:
+            text += "\nIf you need help, contact support below. We have also been told."
+        sb = _support_button()
+        if sb:
+            rows.append([sb])
+    await update.effective_message.reply_text(text, reply_markup=InlineKeyboardMarkup(rows) if rows else None)
+    await _alert_admin(update, ctx, reason, kind, payload)
+
+
+async def _alert_admin(update, ctx, reason, kind, payload):
+    """Tell the admin personally, with who is stuck and what they wrote (once per shop every 10 minutes)."""
+    sid = update.effective_chat.id
+    if not config.ADMIN_CHAT_ID or reason == "partial" or time.time() - _alerted.get(sid, 0) < 600:
+        return
+    _alerted[sid] = time.time()
+    name = (update.effective_user.full_name if update.effective_user else "") or "shop owner"
+    said = f'\nThey wrote: "{payload[:200]}"' if kind == "text" and isinstance(payload, str) else f"\n(sent a {kind})"
+    try:
+        await ctx.bot.send_message(config.ADMIN_CHAT_ID,
+                                   f"🚨 Revive AI could not reply ({reason}).\n👤 {name} (shop id {sid}){said}\n"
+                                   f"Contact them: tg://user?id={sid}")
+    except Exception:
+        log.exception("admin alert failed")
 
 
 async def _run_text(update, ctx, text):
@@ -334,7 +364,7 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                "dashboard": dashboard, "help": help_cmd}[cmd](update, ctx)
         return
     if not agent.enabled():
-        await update.message.reply_text(_help_text(), parse_mode="HTML")
+        await _ai_failed(update, ctx, agent.AIUnavailable("off"), "text", text)
         return
     await _run_text(update, ctx, text)
 
@@ -479,7 +509,7 @@ def build_bot():
         except Exception:
             log.exception("set_my_commands failed")
 
-    app = Application.builder().token(config.TELEGRAM_TOKEN).post_init(post_init).build()
+    app = Application.builder().token(config.TELEGRAM_TOKEN).concurrent_updates(True).post_init(post_init).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("help", help_cmd))
     app.add_handler(CommandHandler("myid", myid))

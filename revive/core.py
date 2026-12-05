@@ -146,12 +146,45 @@ def run_check(shop_id: int) -> int:
     return made
 
 
+def _fmt_day(d: str) -> str:
+    x = date.fromisoformat(d)
+    return f"{x.day} {x:%b %Y}"
+
+
+def _detail(c, a: dict) -> str:
+    """One plain line saying WHY this action exists (date, product, days)."""
+    try:
+        if a["kind"] == "service":
+            r = c.execute("SELECT * FROM sales WHERE id=?", (a["ref_id"],)).fetchone()
+            if r:
+                due = date.fromisoformat(r["sold_on"]) + timedelta(days=r["service_days"])
+                late = (today() - due).days
+                when = "due today" if late == 0 else (f"{late} days overdue" if late > 0 else f"due in {-late} days")
+                return (f"Bought {r['product']} on {_fmt_day(r['sold_on'])}. Needs service every "
+                        f"{r['service_days']} days, so service is {when} ({_fmt_day(due.isoformat())}).")
+        elif a["kind"] == "dead":
+            r = c.execute("SELECT * FROM stock WHERE id=?", (a["ref_id"],)).fetchone()
+            if r:
+                age = (today() - date.fromisoformat(r["added_on"])).days
+                return f"On your shelf since {_fmt_day(r['added_on'])} ({age} days). Stock arrived that day and has not sold."
+        elif a["kind"] == "lost":
+            r = c.execute("SELECT * FROM requests WHERE id=?", (a["ref_id"],)).fetchone()
+            if r:
+                return f"Asked for {r['item']} on {_fmt_day(r['asked_on'])}. You did not have it then. Now you do."
+    except Exception:
+        pass
+    return ""
+
+
 def pending_actions(shop_id: int, only_new: bool = False) -> list:
     q = "SELECT * FROM actions WHERE shop_id=? AND status='pending'"
     if only_new:
         q += " AND notified=0"
     with conn() as c:
-        return [dict(r) for r in c.execute(q + " ORDER BY id", (shop_id,))]
+        rows = [dict(r) for r in c.execute(q + " ORDER BY id", (shop_id,))]
+        for a in rows:
+            a["detail"] = _detail(c, a)
+        return rows
 
 
 def mark_notified(shop_id: int, ids: list):
@@ -373,6 +406,36 @@ def otp_verify(shop_id: int, code: str):
             c.execute("DELETE FROM otps WHERE shop_id=?", (shop_id,))
             return shop["token"]
     return None
+
+
+# ---------- dashboard widgets ----------
+def due_soon(shop_id: int, days: int = 14) -> list:
+    """Service visits coming up (not yet reminded), soonest first."""
+    t = today()
+    out = []
+    for r in list_sales(shop_id):
+        if r["service_days"] and not r["reminded"]:
+            d = date.fromisoformat(r["due"])
+            left = (d - t).days
+            if left <= days:
+                out.append({"customer": r["customer"], "product": r["product"], "in_days": left, "charge": r["service_charge"]})
+    return sorted(out, key=lambda x: x["in_days"])[:6]
+
+
+def stock_health(shop_id: int) -> dict:
+    """How much shelf value is fresh / ageing / stuck."""
+    fresh = aging = dead = 0
+    for r in list_stock(shop_id):
+        v = r["qty"] * r["price"]
+        if r["qty"] <= 0:
+            continue
+        if r["age"] >= config.DEAD_DAYS:
+            dead += v
+        elif r["age"] >= config.DEAD_DAYS // 2:
+            aging += v
+        else:
+            fresh += v
+    return {"fresh": fresh, "aging": aging, "dead": dead}
 
 
 # ---------- charts, feed, export ----------

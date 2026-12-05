@@ -28,14 +28,15 @@ Rules:
 
 
 def enabled() -> bool:
-    return bool(config.GEMINI_API_KEY)
+    return bool(config.GEMINI_API_KEYS)
 
 
 # Models to try, in order. If one fails (not found, quota, busy) the next one is used.
 MODELS = list(dict.fromkeys([config.GEMINI_MODEL] + config.GEMINI_FALLBACKS))
 COOLDOWN = 180   # seconds to skip a model after it fails
 
-_client = None
+_clients = {}
+_no_think = [False]   # set if a model rejects the "no thinking" speed setting
 _chats = {}       # shop_id -> (chat, turns, model)
 _bad_until = {}   # model -> time until we skip it
 _ran = {}         # shop_id -> how many tools have run (so a retry never saves the same thing twice)
@@ -65,18 +66,36 @@ def _worst(reasons: list) -> str:
     return "busy"
 
 
+def _combos() -> list:
+    """(model, key number) pairs: every model with every key. Quota is per key, so more keys = more room."""
+    return [(m, k) for m in MODELS for k in range(max(1, len(config.GEMINI_API_KEYS)))]
+
+
 def _order() -> list:
     now = time.time()
-    good = [m for m in MODELS if _bad_until.get(m, 0) <= now]
-    return good or MODELS   # if all are cooling down, just try them all again
+    allc = _combos()
+    good = [c for c in allc if _bad_until.get(c, 0) <= now]
+    return good or allc   # if all are cooling down, just try them all again
 
 
-def _get_client():
-    global _client
-    if _client is None:
+def _get_client(k: int = 0):
+    if k not in _clients:
         from google import genai
-        _client = genai.Client(api_key=config.GEMINI_API_KEY)
-    return _client
+        from google.genai import types
+        keys = config.GEMINI_API_KEYS
+        _clients[k] = genai.Client(api_key=keys[k % len(keys)], http_options=types.HttpOptions(timeout=25000))
+    return _clients[k]
+
+
+def _cfg(shop_id: int = 0, **extra):
+    """Gemini settings. Thinking is switched off for speed (replies come back much faster)."""
+    from google.genai import types
+    if not _no_think[0]:
+        try:
+            extra["thinking_config"] = types.ThinkingConfig(thinking_budget=0)
+        except Exception:
+            _no_think[0] = True
+    return types.GenerateContentConfig(**extra)
 
 
 def _tools(shop_id: int):
@@ -114,35 +133,42 @@ def _tools(shop_id: int):
     return [log_sale, log_request, add_stock, check_today, shop_summary]
 
 
-def _fail(model: str, e: Exception):
-    _bad_until[model] = time.time() + COOLDOWN
-    log.warning("Gemini model %s failed (%s: %s). Trying the next model.", model, type(e).__name__, str(e)[:200])
+def _fail(combo, e: Exception):
+    _bad_until[combo] = time.time() + COOLDOWN
+    log.warning("Gemini %s (key %d) failed (%s: %s). Trying the next one.", combo[0], combo[1] + 1,
+                type(e).__name__, str(e)[:200])
+
+
+def _thinking_rejected(e: Exception) -> bool:
+    t = str(e).lower()
+    return "thinking" in t and not _no_think[0]
 
 
 def _send(shop_id: int, message) -> str:
-    from google.genai import types
-
     reasons = []
-    for model in _order():
-        chat, turns, chat_model = _chats.get(shop_id, (None, 0, None))
-        if chat is None or turns > 30 or chat_model != model:   # new chat for a new model
-            chat = _get_client().chats.create(
-                model=model,
-                config=types.GenerateContentConfig(system_instruction=RULES, tools=_tools(shop_id)),
-            )
-            turns = 0
-        ran_before = _ran.get(shop_id, 0)
-        try:
-            resp = chat.send_message(message)
-        except Exception as e:
-            _chats.pop(shop_id, None)
-            _fail(model, e)
-            if _ran.get(shop_id, 0) > ran_before:   # something was already saved: do not repeat it
-                raise AIUnavailable("partial") from e
-            reasons.append(_classify(e))
-            continue
-        _chats[shop_id] = (chat, turns + 1, model)
-        return (resp.text or "Done ✅").strip()
+    for combo in _order():
+        model, k = combo
+        for attempt in (1, 2):            # attempt 2 = same model again without the speed setting
+            chat, turns, chat_combo = _chats.get(shop_id, (None, 0, None))
+            if chat is None or turns > 30 or chat_combo != combo:   # new chat for a new model or key
+                chat = _get_client(k).chats.create(
+                    model=model, config=_cfg(system_instruction=RULES, tools=_tools(shop_id)))
+                turns = 0
+            ran_before = _ran.get(shop_id, 0)
+            try:
+                resp = chat.send_message(message)
+            except Exception as e:
+                _chats.pop(shop_id, None)
+                if attempt == 1 and _thinking_rejected(e):
+                    _no_think[0] = True
+                    continue
+                _fail(combo, e)
+                if _ran.get(shop_id, 0) > ran_before:   # something was already saved: do not repeat it
+                    raise AIUnavailable("partial") from e
+                reasons.append(_classify(e))
+                break
+            _chats[shop_id] = (chat, turns + 1, combo)
+            return (resp.text or "Done ✅").strip()
     raise AIUnavailable(_worst(reasons))
 
 
@@ -173,17 +199,25 @@ def read_bill(image: bytes, mime: str = "image/jpeg") -> list:
 
     resp = None
     reasons = []
-    for model in _order():
-        try:
-            resp = _get_client().models.generate_content(
-                model=model,
-                contents=[types.Part.from_bytes(data=image, mime_type=mime), BILL_PROMPT],
-                config=types.GenerateContentConfig(response_mime_type="application/json"),
-            )
+    for combo in _order():
+        model, k = combo
+        for attempt in (1, 2):
+            try:
+                resp = _get_client(k).models.generate_content(
+                    model=model,
+                    contents=[types.Part.from_bytes(data=image, mime_type=mime), BILL_PROMPT],
+                    config=_cfg(response_mime_type="application/json"),
+                )
+                break
+            except Exception as e:
+                if attempt == 1 and _thinking_rejected(e):
+                    _no_think[0] = True
+                    continue
+                _fail(combo, e)
+                reasons.append(_classify(e))
+                break
+        if resp is not None:
             break
-        except Exception as e:
-            _fail(model, e)
-            reasons.append(_classify(e))
     if resp is None:
         raise AIUnavailable(_worst(reasons))
     try:

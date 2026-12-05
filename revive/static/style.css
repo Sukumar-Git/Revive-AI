@@ -231,3 +231,16 @@ td{padding:10px;border-bottom:1px solid var(--line)} tr.dead td{background:color
   *{animation-duration:.01ms!important;animation-delay:0s!important;transition:none!important;scroll-behavior:auto!important}
   .ticker-track{animation:none}
 }
+
+
+.why{font-size:14px;color:#4b517a;margin:6px 0 0;border-left:3px solid var(--gold);padding-left:10px}
+.hint{display:grid;gap:6px;font-size:14px;font-weight:600}
+.how{margin-bottom:14px;background:var(--paper2);border-radius:10px;padding:6px 14px}.how p{font-size:14.5px;margin:6px 0}
+.timeline{display:grid;gap:10px;margin-top:14px}
+.timeline div{display:grid;grid-template-columns:84px 1fr;gap:12px;align-items:baseline;border-left:3px solid var(--blue);padding-left:12px}
+.timeline b{font-family:var(--f-display)}.timeline span{color:var(--ink2);font-size:15px}
+.dash .grid2,.dash .chart{margin-bottom:24px}
+.stats{grid-template-columns:1.5fr repeat(3,1fr)}
+.simbar p{margin:12px 0 0}
+.leaks{grid-template-columns:1fr 1fr}.leak:first-child{grid-row:auto}
+@media(max-width:940px){.leaks{grid-template-columns:1fr}}

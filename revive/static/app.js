@@ -86,9 +86,9 @@
     if (!j) return;
     var s = j.stats;
     if (s) { countUp($("#st-revived"), s.revived); $("#st-won").textContent = s.won; countUp($("#st-pending"), s.pending);
-      countUp($("#st-waiting"), s.waiting); countUp($("#st-dead"), s.dead); countUp($("#st-month"), s.month_sales); }
+      countUp($("#st-waiting"), s.waiting); countUp($("#st-dead"), s.dead);  }
     if (j.weeks) drawWeeks(j.weeks); if (j.kinds) drawKinds(j.kinds);
-    if (j.feed) {
+    if (j.feed && $("#feed")) {
       var ic = { sale: "🧾", request: "🎯", stock: "📦", win: "💰" };
       $("#feed").innerHTML = j.feed.map(function (f) { return "<li><span>" + ic[f.kind] + "</span><span></span><small>" + f.when + "</small></li>"; }).join("");
       $$("#feed li").forEach(function (li, i) { li.children[1].textContent = j.feed[i].text; });
@@ -158,5 +158,4 @@
       }).catch(function () { b.style.pointerEvents = ""; toast("Could not do that. Try again."); });
     });
   });
-  var sw = $("#demo-switch"); if (sw) sw.addEventListener("change", function () { location.href = "/demo?shop=" + sw.value; });
 })();

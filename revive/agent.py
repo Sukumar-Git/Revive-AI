@@ -16,6 +16,8 @@ Telugu, Hindi or a mix. Understand them and call the right tool:
     washing machine 180, fridge 365, generator 90. Clothes, phones, small items: 0.
 - A customer wanted something the shop did NOT have -> log_request
 - New stock arrived              -> add_stock
+- A customer took goods on credit / owes money -> log_udhaar
+- A customer paid their credit back  -> udhaar_paid
 - "check", "today", "what to do" -> check_today
 - "report", "summary", "how much" -> shop_summary
 
@@ -118,6 +120,18 @@ def _tools(shop_id: int):
         _ran[shop_id] = _ran.get(shop_id, 0) + 1
         return core.add_stock(shop_id, item, qty, price)
 
+    def log_udhaar(customer: str, amount: int, phone: str = "", note: str = "") -> str:
+        """Save money a customer owes the shop (udhaar / credit). amount in rupees. note = what for."""
+        _ran[shop_id] = _ran.get(shop_id, 0) + 1
+        from . import extras
+        return extras.udhaar_add(shop_id, customer, amount, phone, note)
+
+    def udhaar_paid(customer: str) -> str:
+        """The customer paid back their udhaar (credit). Marks it paid."""
+        _ran[shop_id] = _ran.get(shop_id, 0) + 1
+        from . import extras
+        return extras.udhaar_paid(shop_id, name=customer)
+
     def check_today() -> str:
         """Run the daily check: service reminders, waiting customers and dead stock."""
         core.run_check(shop_id)
@@ -130,7 +144,7 @@ def _tools(shop_id: int):
         """Report: money revived, actions waiting, customers waiting, dead stock, sales."""
         return core.summary_text(shop_id)
 
-    return [log_sale, log_request, add_stock, check_today, shop_summary]
+    return [log_sale, log_request, add_stock, log_udhaar, udhaar_paid, check_today, shop_summary]
 
 
 def _fail(combo, e: Exception):

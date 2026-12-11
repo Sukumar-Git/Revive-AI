@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block title %}{{ shop.name }} · Revive AI{% endblock %}
-{% block nav %}<a href="#actions">Actions</a><a href="#ledger">Lists</a><a class="btn btn-sm btn-ghost" href="/logout">Log out</a>{% endblock %}
+{% block nav %}<a href="#actions" data-i="nav_actions">Actions</a><a href="#udhaar">Udhaar</a><a href="#ledger" data-i="nav_lists">Lists</a><a href="/report">Report</a>{% if is_admin %}<a href="/admin">Admin</a>{% endif %}<button class="theme" id="lang" aria-label="Language">EN</button><a class="btn btn-sm btn-ghost" href="/logout">Log out</a>{% endblock %}
 {% block body %}
-{% set labels = {"service":"Service due","lost":"Lost sale: item is back","dead":"Dead stock"} %}
-{% set icons = {"service":"🛠️","lost":"🎯","dead":"📦"} %}
+{% set labels = {"service":"Service due","lost":"Lost sale: item is back","dead":"Dead stock","winback":"Win back a customer","birthday":"Birthday today","festival":"Festival offer","udhaar":"Udhaar reminder"} %}
+{% set icons = {"service":"🛠️","lost":"🎯","dead":"📦","winback":"💌","birthday":"🎂","festival":"🎉","udhaar":"💸"} %}
 <main class="wrap dash">
   {% if demo %}
   <div class="banner"><span>This is a demo shop with sample data.</span><span class="sp"><a class="btn btn-sm btn-ghost" href="#" data-sim="reset">Reset demo</a></span></div>
@@ -17,6 +17,10 @@
   </section>
   {% endif %}
 
+  {% if plan %}
+  <div class="banner plan {{ plan.state }}"><span>{% if plan.state == "trial" %}Free trial: {{ plan.days }} days left.{% elif plan.state == "active" %}Plan active until {{ fmt_day(plan.until) }}.{% else %}Your free trial has ended.{% endif %}</span>
+    {% if plan.state != "active" %}<span class="sp">{% if upi %}<a class="btn btn-sm" href="{{ upi }}">Pay ₹{{ config.PLAN_PRICE }} by UPI</a>{% elif config.OWNER_PHONE %}<a class="btn btn-sm" href="https://wa.me/{{ config.OWNER_PHONE }}?text=I%20want%20to%20activate%20my%20Revive%20AI%20plan">Activate plan</a>{% endif %}</span>{% endif %}</div>
+  {% endif %}
   <div class="dash-head"><h1>{{ shop.name }}</h1>
     <form method="post" action="/check"><button class="btn">Find money now</button></form></div>
 
@@ -24,6 +28,7 @@
     <div class="stat big"><span>Money revived</span><b id="st-revived" data-count="{{ s.revived }}" data-money="1">{{ rupees(s.revived) }}</b><small><span id="st-won">{{ s.won }}</span> wins</small></div>
     <div class="stat"><span>Actions waiting</span><b id="st-pending" data-count="{{ s.pending }}">{{ s.pending }}</b><small>to message</small></div>
     <div class="stat"><span>Customers waiting</span><b id="st-waiting" data-count="{{ s.waiting }}">{{ s.waiting }}</b><small>for items you lack</small></div>
+    <div class="stat"><span>Udhaar to collect</span><b id="st-owed" data-count="{{ s.owed }}" data-money="1">{{ rupees(s.owed) }}</b><small>{{ udhaar|length }} customers</small></div>
     <div class="stat"><span>Dead stock</span><b id="st-dead" data-count="{{ s.dead }}">{{ s.dead }}</b><small>{{ dead_days }}+ days old</small></div>
   </section>
 
@@ -36,17 +41,22 @@
       <details class="how"><summary>What are these?</summary>
         <p><b>🛠️ Service due:</b> you sold a product that needs servicing (like an RO purifier every 90 days). Today is the due day.</p>
         <p><b>🎯 Lost sale:</b> a customer asked for something you lacked, and now you have it.</p>
-        <p><b>📦 Dead stock:</b> an item has been on your shelf for {{ dead_days }}+ days. Offer a discount to clear it.</p></details>
+        <p><b>📦 Dead stock:</b> an item has been on your shelf for {{ dead_days }}+ days. Offer a discount to clear it.</p>
+        <p><b>💌 Win back:</b> a customer has not visited for {{ config.WINBACK_DAYS }}+ days.</p>
+        <p><b>🎂 Birthday:</b> save a customer's birthday in Lists, and you get a greeting card that day.</p>
+        <p><b>🎉 Festival:</b> a card 3 days before big festivals, to share on your WhatsApp status.</p>
+        <p><b>💸 Udhaar:</b> a customer has owed you money for {{ config.UDHAAR_DAYS }}+ days.</p></details>
       <div id="act-list">
       {% for a in actions %}
-      <article class="act act-{{ a.kind }}" data-kind="{{ a.kind }}">
+      <article class="act act-{{ a.kind }}" data-kind="{{ a.kind }}" data-id="{{ a.id }}">
         <div class="act-top"><span class="tag">{{ icons[a.kind] }} {{ labels[a.kind] }}</span><b class="worth">{{ rupees(a.value) }}</b></div>
         {% if a.customer %}<p class="who">{{ a.customer }} <span>{{ a.phone }}</span></p>{% endif %}
         {% if a.detail %}<p class="why">{{ a.detail }}</p>{% endif %}
         <div class="preview">{{ a.message }}</div>
         <div class="act-btns">
-          <a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="{{ wa_link('' if demo else a.phone, a.message) }}">{{ "Share offer on WhatsApp" if a.kind == "dead" else "Send on WhatsApp" }}</a>
-          <form method="post" action="/action/{{ a.id }}/won" class="js-act"><button class="btn btn-sm">{{ "Cleared" if a.kind == "dead" else "Sold" }}</button></form>
+          <a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="{{ wa_link('' if demo else a.phone, a.message) }}">{{ "Share on WhatsApp" if a.kind in ("dead","festival") else "Send on WhatsApp" }}</a>
+          <form method="post" action="/action/{{ a.id }}/won" class="js-act"><button class="btn btn-sm">{{ {"dead":"Cleared","udhaar":"Paid","festival":"Shared"}.get(a.kind, "Sold") }}</button></form>
+          {% if a.kind not in ("dead","festival") %}<form method="post" action="/action/{{ a.id }}/replied" class="js-reply"><button class="btn btn-sm btn-ghost" {{ "disabled" if a.replied }}>{{ "Replied ✓" if a.replied else "Customer replied" }}</button></form>{% endif %}
           <form method="post" action="/action/{{ a.id }}/skipped" class="js-act"><button class="btn btn-sm btn-ghost">Skip</button></form>
         </div>
       </article>
@@ -55,7 +65,7 @@
       <p class="empty" id="act-empty" {% if actions %}hidden{% endif %}>Nothing to send. Tap <b>Find money now</b>, or add a sale, request or stock.</p>
     </section>
 
-    <aside class="panel"><h2>Add</h2>
+    <aside><div class="panel"><h2>Add</h2>
       <details open><summary>New sale</summary>
         <form method="post" action="/sale" class="form">
           <input name="customer" placeholder="Customer name" required><input name="phone" placeholder="Phone (optional)">
@@ -74,8 +84,29 @@
           <input name="item" placeholder="Item name" required>
           <div class="row"><input name="qty" type="number" min="1" placeholder="Qty" required><input name="price" type="number" min="0" placeholder="Price ₹" required></div>
           <button class="btn btn-sm">Add stock</button></form></details>
+    </div>
+    {% if hints %}<div class="panel"><h2>Stock more</h2><p class="muted" style="font-size:14px;margin-bottom:8px">Customers keep asking for these:</p>
+      {% for h in hints %}<div class="bar"><span>{{ h.item }}</span><b>{{ h.n }} asks</b></div>{% endfor %}</div>{% endif %}
     </aside>
   </div>
+
+
+  <section id="udhaar" class="panel">
+    <h2>Udhaar: money customers owe you</h2>
+    <form method="post" action="/udhaar" class="form row4">
+      <input name="customer" placeholder="Customer name" required><input name="amount" type="number" min="1" placeholder="Amount ₹" required>
+      <input name="phone" placeholder="Phone (optional)"><input name="note" placeholder="What for (optional)">
+      <button class="btn btn-sm">Save udhaar</button></form>
+    <div class="table"><table>
+      <tr><th>Customer</th><th>Owes</th><th>Since</th><th></th></tr>
+      {% for u in udhaar %}<tr><td>{{ u.customer }}<br><span class="muted">{{ u.note }}</span></td><td><b>{{ rupees(u.amount) }}</b></td>
+        <td>{{ fmt_day(u.given_on) }} <span class="muted">({{ u.days }} days)</span></td>
+        <td class="rowbtns"><a class="btn btn-sm btn-wa" target="_blank" rel="noopener" href="{{ wa_link('' if demo else u.phone, u.message) }}">Remind on WhatsApp</a>
+          <form method="post" action="/udhaar/{{ u.id }}/paid"><button class="btn btn-sm">Paid</button></form>
+          <form method="post" action="/delete/udhaar/{{ u.id }}" class="del"><button class="btn btn-sm btn-ghost" aria-label="Delete">✕</button></form></td></tr>
+      {% else %}<tr><td colspan="4" class="empty">Nobody owes you. Add one above, or send /udhaar to the bot.</td></tr>{% endfor %}
+    </table></div>
+  </section>
 
   <section id="ledger" class="panel">
     <h2>Your lists</h2>
@@ -84,25 +115,37 @@
         <button class="tab" data-l="stock" aria-pressed="true">Stock ({{ stock|length }})</button>
         <button class="tab" data-l="requests" aria-pressed="false">Requests ({{ requests|length }})</button>
         <button class="tab" data-l="sales" aria-pressed="false">Sales ({{ sales|length }})</button>
+        <button class="tab" data-l="customers" aria-pressed="false">Customers ({{ customers|length }})</button>
       </div>
       <input type="search" id="lsearch" placeholder="Search" aria-label="Search this list">
       <a class="btn btn-sm btn-ghost" id="csv" href="/export/stock.csv">Download</a>
     </div>
     <div class="table" data-l="stock"><table>
-      <tr><th>Item</th><th>Qty</th><th>Price</th><th>On shelf since</th><th></th></tr>
-      {% for r in stock %}<tr class="{{ 'dead' if r.dead }}"><td>{{ r.item }}</td><td>{{ r.qty }}</td><td>{{ rupees(r.price) }}</td>
+      <tr><th>Item</th><th>Qty</th><th>Price</th><th>On shelf since</th><th></th><th></th></tr>
+      {% for r in stock %}<tr class="{{ 'dead' if r.dead }}"><td>{{ r.item }}</td>
+        <td colspan="2"><form method="post" action="/stock/{{ r.id }}/edit" class="inl"><input name="qty" type="number" min="0" value="{{ r.qty }}" aria-label="Quantity"><input name="price" type="number" min="0" value="{{ r.price }}" aria-label="Price"><button class="btn btn-sm btn-ghost">Save</button></form></td>
         <td>{{ fmt_day(r.added_on) }} <span class="muted">({{ r.age }} days)</span></td>
-        <td>{% if r.dead %}<span class="badge red">Dead stock</span>{% elif r.qty == 0 %}<span class="badge">Sold out</span>{% endif %}</td></tr>{% else %}<tr><td colspan="5" class="empty">No stock yet.</td></tr>{% endfor %}
+        <td>{% if r.dead %}<span class="badge red">Dead stock</span>{% elif r.qty == 0 %}<span class="badge">Sold out</span>{% endif %}</td>
+        <td><form method="post" action="/delete/stock/{{ r.id }}" class="del"><button class="btn btn-sm btn-ghost" aria-label="Delete">✕</button></form></td></tr>{% else %}<tr><td colspan="6" class="empty">No stock yet.</td></tr>{% endfor %}
     </table></div>
     <div class="table" data-l="requests" hidden><table>
-      <tr><th>Customer</th><th>Wanted</th><th>Asked on</th><th>Status</th></tr>
+      <tr><th>Customer</th><th>Wanted</th><th>Asked on</th><th>Status</th><th></th></tr>
       {% for r in requests %}<tr><td>{{ r.customer }}</td><td>{{ r.item }}</td><td>{{ fmt_day(r.asked_on) }}</td>
-        <td><span class="badge {{ 'green' if r.status == 'informed' else 'amber' }}">{{ "Item arrived" if r.status == "informed" else "Waiting" }}</span></td></tr>{% else %}<tr><td colspan="4" class="empty">No requests yet.</td></tr>{% endfor %}
+        <td><span class="badge {{ 'green' if r.status == 'informed' else 'amber' }}">{{ "Item arrived" if r.status == "informed" else "Waiting" }}</span></td>
+        <td><form method="post" action="/delete/requests/{{ r.id }}" class="del"><button class="btn btn-sm btn-ghost" aria-label="Delete">✕</button></form></td></tr>{% else %}<tr><td colspan="5" class="empty">No requests yet.</td></tr>{% endfor %}
     </table></div>
     <div class="table" data-l="sales" hidden><table>
-      <tr><th>Customer</th><th>Product</th><th>Amount</th><th>Sold on</th><th>Next service</th></tr>
+      <tr><th>Customer</th><th>Product</th><th>Amount</th><th>Sold on</th><th>Next service</th><th></th></tr>
       {% for r in sales %}<tr><td>{{ r.customer }}</td><td>{{ r.product }}</td><td>{{ rupees(r.amount) }}</td><td>{{ fmt_day(r.sold_on) }}</td>
-        <td>{% if r.due %}{{ fmt_day(r.due) }} <span class="muted">(every {{ r.service_days }} days)</span>{% if r.reminded %} <span class="badge green">Reminded</span>{% endif %}{% else %}<span class="muted">none</span>{% endif %}</td></tr>{% else %}<tr><td colspan="5" class="empty">No sales yet.</td></tr>{% endfor %}
+        <td>{% if r.due %}{{ fmt_day(r.due) }} <span class="muted">(every {{ r.service_days }} days)</span>{% if r.reminded %} <span class="badge green">Reminded</span>{% endif %}{% else %}<span class="muted">none</span>{% endif %}</td>
+        <td><form method="post" action="/delete/sales/{{ r.id }}" class="del"><button class="btn btn-sm btn-ghost" aria-label="Delete">✕</button></form></td></tr>{% else %}<tr><td colspan="6" class="empty">No sales yet.</td></tr>{% endfor %}
+    </table></div>
+    <div class="table" data-l="customers" hidden><table>
+      <tr><th>Customer</th><th>Spent</th><th>Last visit</th><th>Birthday</th></tr>
+      {% for r in customers %}<tr><td>{{ r.name }}<br><span class="muted">{{ r.phone }}</span></td><td>{{ rupees(r.spent) }} <span class="muted">({{ r.visits }} buys)</span></td>
+        <td>{% if r.away is not none %}{{ r.away }} days ago{% else %}<span class="muted">never bought</span>{% endif %}</td>
+        <td><form method="post" action="/customer/{{ r.id }}/birthday" class="inl"><input name="birthday" type="text" value="{{ r.bday_dm }}" placeholder="14-02" aria-label="Birthday day-month" size="7"><button class="btn btn-sm btn-ghost">Save</button></form></td></tr>
+      {% else %}<tr><td colspan="4" class="empty">Customers appear when you save a sale or request.</td></tr>{% endfor %}
     </table></div>
   </section>
 </main>

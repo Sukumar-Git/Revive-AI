@@ -11,7 +11,7 @@ from telegram import (BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Re
 from telegram.ext import (Application, CallbackQueryHandler, CommandHandler, ContextTypes,
                           MessageHandler, filters)
 
-from . import agent, config, core, wa
+from . import extras, agent, config, core, wa
 
 log = logging.getLogger("revive.bot")
 
@@ -19,16 +19,21 @@ KIND = {
     "service": ("🛠️", "Service due"),
     "lost": ("🎯", "Lost sale - item now in stock"),
     "dead": ("📦", "Dead stock - clearance offer"),
+    "winback": ("💌", "Win back an old customer"),
+    "birthday": ("🎂", "Birthday today"),
+    "festival": ("🎉", "Festival offer - share it"),
+    "udhaar": ("💸", "Udhaar reminder"),
 }
 
 MENU = ReplyKeyboardMarkup(
-    [["🔍 Find money", "📊 Summary"], ["📦 Stock", "🎯 Waiting"], ["🌐 Dashboard", "❓ Help"]],
+    [["🔍 Find money", "📊 Summary"], ["📦 Stock", "🎯 Waiting"], ["💸 Udhaar", "👥 Customers"], ["🌐 Dashboard", "❓ Help"]],
     resize_keyboard=True, input_field_placeholder="Type: Sold purifier to Ravi 98765...")
 MENU_MAP = {"🔍 Find money": "check", "📊 Summary": "summary", "📦 Stock": "stock",
-            "🎯 Waiting": "wants", "🌐 Dashboard": "dashboard", "❓ Help": "help"}
+            "🎯 Waiting": "wants", "🌐 Dashboard": "dashboard", "❓ Help": "help", "💸 Udhaar": "owed", "👥 Customers": "customers"}
 PAGE = 6          # cards sent at once
 _last_alert = [0.0]
 _known = set()
+_owner = {}      # chat id -> shop id (staff use their owner's shop)
 
 HELP = """<b>How to use Revive AI</b>
 
@@ -54,6 +59,13 @@ Or use commands (commas between parts):
 /sales - recent sales
 /dead - stock stuck 60+ days
 /top - most asked items
+/owed - udhaar to collect
+/udhaar Ravi, 1500, for fan - add udhaar
+/paid Ravi - mark udhaar paid
+/customers - your best customers
+/birthday Ravi, 14-02 - save a birthday
+/staff 123456789 - let a helper use your shop
+/report - monthly report
 /dashboard - open your website dashboard
 /myid - your login ID for the website (OTP login)
 /name Sri Lakshmi Stores - set shop name
@@ -72,12 +84,16 @@ def _shop(update: Update) -> int:
     chat = update.effective_chat
     name = chat.title or (update.effective_user.full_name + "'s Shop" if update.effective_user else "My Shop")
     if chat.id not in _known:          # only touch the database the first time we see a chat
-        core.ensure_shop(chat.id, name)
+        sid = extras.resolve_shop(chat.id)
+        if sid == chat.id:
+            core.ensure_shop(chat.id, name)
         _known.add(chat.id)
-    return chat.id
+        _owner[chat.id] = sid
+    return _owner.get(chat.id, chat.id)
 
 
-async def _cards_for(bot, shop_id: int, acts: list):
+async def _cards_for(bot, shop_id: int, acts: list, to=None):
+    to = to or shop_id
     demo = core.is_demo(shop_id)
     for a in acts:
         icon, title = KIND.get(a["kind"], ("💡", "Action"))
@@ -85,24 +101,26 @@ async def _cards_for(bot, shop_id: int, acts: list):
         why = f"\n🗓 {html.escape(a['detail'], quote=False)}" if a.get("detail") else ""
         text = (f"{icon} <b>{title}</b>{who}\n💰 Worth {core.rupees(a['value'])}{why}\n\n"
                 f"<i>{html.escape(a['message'], quote=False)}</i>")
-        send_label = "📢 Share offer on WhatsApp" if a["kind"] == "dead" else "📲 Send on WhatsApp"
-        done_label = "✅ Cleared" if a["kind"] == "dead" else "✅ Sold / Booked"
+        send_label = "📢 Share on WhatsApp" if a["kind"] in ("dead", "festival") else "📲 Send on WhatsApp"
+        done_label = {"dead": "✅ Cleared", "udhaar": "✅ Paid", "festival": "✅ Shared"}.get(a["kind"], "✅ Sold / Booked")
         rows = [[InlineKeyboardButton(send_label, url=core.wa_link("" if demo else a["phone"], a["message"]))]]
-        if wa.enabled() and a["phone"] and a["kind"] != "dead" and not demo:
+        if wa.enabled() and a["phone"] and a["kind"] not in ("dead", "festival") and not demo:
             rows.append([InlineKeyboardButton("🚀 Auto-send now", callback_data=f"send:{a['id']}")])
         rows.append([InlineKeyboardButton(done_label, callback_data=f"won:{a['id']}"),
                      InlineKeyboardButton("❌ Skip", callback_data=f"skipped:{a['id']}")])
-        await bot.send_message(shop_id, text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
+        if a["kind"] not in ("dead", "festival"):
+            rows.append([InlineKeyboardButton("💬 Customer replied", callback_data=f"replied:{a['id']}")])
+        await bot.send_message(to, text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(rows))
 
 
-async def send_cards(bot, shop_id: int, only_new: bool = True) -> int:
+async def send_cards(bot, shop_id: int, only_new: bool = True, to=None) -> int:
     """Send new actions as cards (max PAGE at a time)."""
     allacts = await asyncio.to_thread(core.pending_actions, shop_id, only_new)
     acts = allacts[:PAGE]
-    await _cards_for(bot, shop_id, acts)
+    await _cards_for(bot, shop_id, acts, to)
     await asyncio.to_thread(core.mark_notified, shop_id, [a["id"] for a in acts])
     if len(allacts) > PAGE:
-        await bot.send_message(shop_id, f"➕ {len(allacts) - PAGE} more waiting. Send /pending to see the next ones.")
+        await bot.send_message(to or shop_id, f"➕ {len(allacts) - PAGE} more waiting. Send /pending to see the next ones.")
     return len(acts)
 
 
@@ -132,7 +150,7 @@ async def help_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 async def check(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     shop_id = _shop(update)
     core.run_check(shop_id)
-    n = await send_cards(ctx.bot, shop_id)
+    n = await send_cards(ctx.bot, shop_id, to=update.effective_chat.id)
     if not n:
         left = len(core.pending_actions(shop_id))
         msg = f"✅ No new actions. {left} older action(s) still waiting above." if left else "✅ All clear - nothing to do right now."
@@ -182,7 +200,7 @@ async def sale_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     msg = core.log_sale(shop_id, p[0], p[2], p[1], _num(p[3]) if len(p) > 3 else 0,
                         _num(p[4]) if len(p) > 4 else 0)
     await update.message.reply_text("✅ " + msg)
-    await send_cards(ctx.bot, shop_id)
+    await send_cards(ctx.bot, shop_id, to=update.effective_chat.id)
 
 
 async def want_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -192,7 +210,7 @@ async def want_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Usage: /want Sita, 9123456789, black jeans 40")
         return
     await update.message.reply_text("🎯 " + core.log_request(shop_id, p[0], p[2], p[1]))
-    await send_cards(ctx.bot, shop_id)
+    await send_cards(ctx.bot, shop_id, to=update.effective_chat.id)
 
 
 async def stock_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -213,7 +231,88 @@ async def stock_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("To add: /stock Black jeans 40, 10, 1299\nTo see your shelf: just /stock")
         return
     await update.message.reply_text("📦 " + core.add_stock(shop_id, p[0], _num(p[1]), _num(p[2])))
-    await send_cards(ctx.bot, shop_id)
+    await send_cards(ctx.bot, shop_id, to=update.effective_chat.id)
+
+
+async def owed_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    rows = extras.udhaar_list(_shop(update))
+    if not rows:
+        await update.effective_message.reply_text("💸 Nobody owes you anything. Add one: /udhaar Ravi, 1500, for fan")
+        return
+    total = sum(r["amount"] for r in rows)
+    lines = [f"• {html.escape(r['customer'], quote=False)} - {core.rupees(r['amount'])} ({r['days']} days)" for r in rows[:25]]
+    await update.effective_message.reply_text(
+        f"💸 <b>Udhaar to collect: {core.rupees(total)}</b>\n" + "\n".join(lines) +
+        "\n\nWhen someone pays: /paid Ravi", parse_mode="HTML")
+
+
+async def udhaar_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    p = _parts(ctx, 2)
+    if not p or len(p) < 2:
+        await update.message.reply_text("Usage: /udhaar Ravi, 1500, for ceiling fan\n(name, amount, what for - optional)")
+        return
+    note = ", ".join(p[2:]) if len(p) > 2 else ""
+    await update.message.reply_text("💸 " + extras.udhaar_add(_shop(update), p[0], _num(p[1]), note=note))
+
+
+async def paid_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    name = " ".join(ctx.args or [])
+    if not name:
+        await update.message.reply_text("Usage: /paid Ravi")
+        return
+    await update.message.reply_text(extras.udhaar_paid(_shop(update), name=name))
+
+
+async def customers_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    rows = extras.customers(_shop(update))[:15]
+    if not rows:
+        await update.effective_message.reply_text("👥 No customers yet. They appear when you save a sale or request.")
+        return
+    lines = []
+    for r in rows:
+        extra = f", last visit {r['away']}d ago" if r["away"] is not None else ""
+        bd = f", 🎂 {r['bday_label']}" if r["bday_label"] else ""
+        lines.append(f"• {html.escape(r['name'], quote=False)} - spent {core.rupees(r['spent'])}{extra}{bd}")
+    await update.effective_message.reply_text("👥 <b>Your best customers</b>\n" + "\n".join(lines) +
+                                              "\n\nAdd a birthday: /birthday Ravi, 14-02", parse_mode="HTML")
+
+
+async def birthday_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    p = _parts(ctx, 2)
+    if not p or len(p) < 2:
+        await update.message.reply_text("Usage: /birthday Ravi, 14-02  (day-month)")
+        return
+    cu = extras.find_customer(_shop(update), p[0])
+    if not cu:
+        await update.message.reply_text("I don't know that customer yet. Save a sale for them first.")
+        return
+    ok = extras.set_birthday(_shop(update), cu["id"], p[1])
+    await update.message.reply_text(f"🎂 Saved: {cu['name']}'s birthday." if ok else "I couldn't read that date. Use day-month, like 14-02.")
+
+
+async def staff_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    sid = _shop(update)
+    if update.effective_chat.id != sid:
+        await update.message.reply_text("Only the shop owner can add or remove helpers.")
+        return
+    if ctx.args and ctx.args[0].isdigit():
+        await update.message.reply_text("👤 " + extras.add_staff(sid, int(ctx.args[0])))
+        _owner.pop(int(ctx.args[0]), None); _known.discard(int(ctx.args[0]))
+        return
+    people = extras.staff_of(sid)
+    await update.message.reply_text("👤 Helpers: " + (", ".join(map(str, people)) if people else "none") +
+                                    "\nTo add one: /staff 123456789 (they send /myid to the bot to get it)\nTo remove: /unstaff 123456789")
+
+
+async def unstaff_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    sid = _shop(update)
+    if ctx.args and ctx.args[0].isdigit() and update.effective_chat.id == sid:
+        await update.message.reply_text("👤 " + extras.remove_staff(sid, int(ctx.args[0])))
+        _owner.pop(int(ctx.args[0]), None); _known.discard(int(ctx.args[0]))
+
+
+async def report_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.message.reply_text(f"📄 Your monthly report: {config.PUBLIC_URL}/report\n(Log in first with /dashboard. Use Print to save as PDF.)")
 
 
 async def pending_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -223,7 +322,7 @@ async def pending_cmd(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("✅ Nothing waiting. Send /check to look again.")
         return
     core.mark_notified(shop_id, [a["id"] for a in acts[:PAGE]])  # these are shown now
-    await _cards_for(ctx.bot, shop_id, acts[:PAGE])
+    await _cards_for(ctx.bot, shop_id, acts[:PAGE], update.effective_chat.id)
     if len(acts) > PAGE:
         await update.message.reply_text(f"➕ {len(acts) - PAGE} more. Mark these Sold/Skip, then send /pending again.")
 
@@ -323,8 +422,8 @@ async def _alert_admin(update, ctx, reason, kind, payload):
 
 
 async def _run_text(update, ctx, text):
-    shop_id = update.effective_chat.id
-    await ctx.bot.send_chat_action(shop_id, "typing")
+    shop_id = _shop(update)
+    await ctx.bot.send_chat_action(update.effective_chat.id, "typing")
     try:
         reply = await asyncio.to_thread(agent.ask, shop_id, text)
     except agent.AIUnavailable as e:
@@ -335,12 +434,12 @@ async def _run_text(update, ctx, text):
         await update.effective_message.reply_text("⚠️ Something went wrong. Please try again, or use /sale /want /stock.")
         return
     await update.effective_message.reply_text(reply)
-    await send_cards(ctx.bot, shop_id)
+    await send_cards(ctx.bot, shop_id, to=update.effective_chat.id)
 
 
 async def _run_voice(update, ctx, data, mime):
-    shop_id = update.effective_chat.id
-    await ctx.bot.send_chat_action(shop_id, "typing")
+    shop_id = _shop(update)
+    await ctx.bot.send_chat_action(update.effective_chat.id, "typing")
     try:
         reply = await asyncio.to_thread(agent.ask_voice, shop_id, data, mime)
     except agent.AIUnavailable as e:
@@ -351,7 +450,7 @@ async def _run_voice(update, ctx, data, mime):
         await update.effective_message.reply_text("⚠️ Couldn't understand that voice note. Please try again or type it.")
         return
     await update.effective_message.reply_text(reply)
-    await send_cards(ctx.bot, shop_id)
+    await send_cards(ctx.bot, shop_id, to=update.effective_chat.id)
 
 
 async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -361,7 +460,7 @@ async def on_text(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if cmd:                                    # a menu button was tapped
         ctx.args = []
         await {"check": check, "summary": summary, "stock": stock_cmd, "wants": wants_cmd,
-               "dashboard": dashboard, "help": help_cmd}[cmd](update, ctx)
+               "dashboard": dashboard, "help": help_cmd, "owed": owed_cmd, "customers": customers_cmd}[cmd](update, ctx)
         return
     if not agent.enabled():
         await _ai_failed(update, ctx, agent.AIUnavailable("off"), "text", text)
@@ -395,7 +494,7 @@ async def on_photo(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ids.append(str(sid))
     kb = InlineKeyboardMarkup([[InlineKeyboardButton("↩️ Undo this import", callback_data="undo:" + ",".join(ids))]])
     await update.message.reply_text("✅ Added from bill:\n" + "\n".join("• " + l for l in lines), reply_markup=kb)
-    await send_cards(ctx.bot, shop_id)
+    await send_cards(ctx.bot, shop_id, to=update.effective_chat.id)
 
 
 async def on_voice(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -455,6 +554,10 @@ async def on_button(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.edit_message_text(f"↩️ Undone. Removed {n} item(s) from stock.")
         return
     aid = int(aid) if aid.isdigit() else 0
+    if status == "replied":
+        extras.mark_replied(q.message.chat.id if False else _owner.get(q.message.chat.id, q.message.chat.id), aid)
+        await q.answer("Noted: customer replied 👍")
+        return
     if status == "send":
         a = core.get_action(q.message.chat.id, aid)
         if not a or a["status"] != "pending":
@@ -479,7 +582,7 @@ async def daily(ctx: ContextTypes.DEFAULT_TYPE):
             if core.run_check(shop_id) or core.pending_actions(shop_id, only_new=True):
                 await ctx.bot.send_message(shop_id, "☀️ <b>Good morning!</b> Here's today's hidden money 👇",
                                            parse_mode="HTML")
-                await send_cards(ctx.bot, shop_id)
+                await send_cards(ctx.bot, shop_id, to=update.effective_chat.id)
         except Exception:
             log.exception("daily check failed for %s", shop_id)
 
@@ -505,6 +608,8 @@ def build_bot():
                 BotCommand("summary", "Your numbers"), BotCommand("stock", "Your shelf / add stock"),
                 BotCommand("wants", "Customers waiting"), BotCommand("sales", "Recent sales"),
                 BotCommand("dead", "Stuck stock"), BotCommand("top", "Most asked items"),
+                BotCommand("owed", "Udhaar to collect"), BotCommand("udhaar", "Add udhaar"), BotCommand("paid", "Mark udhaar paid"),
+                BotCommand("customers", "Best customers"), BotCommand("birthday", "Save a birthday"), BotCommand("report", "Monthly report"),
                 BotCommand("dashboard", "Open website dashboard"), BotCommand("help", "How to use")])
         except Exception:
             log.exception("set_my_commands failed")
@@ -521,6 +626,9 @@ def build_bot():
     app.add_handler(CommandHandler("want", want_cmd))
     app.add_handler(CommandHandler("stock", stock_cmd))
     app.add_handler(CommandHandler("pending", pending_cmd))
+    for name_, fn_ in (("owed", owed_cmd), ("udhaar", udhaar_cmd), ("paid", paid_cmd), ("customers", customers_cmd),
+                       ("birthday", birthday_cmd), ("staff", staff_cmd), ("unstaff", unstaff_cmd), ("report", report_cmd)):
+        app.add_handler(CommandHandler(name_, fn_))
     app.add_handler(CommandHandler("wants", wants_cmd))
     app.add_handler(CommandHandler("sales", sales_cmd))
     app.add_handler(CommandHandler("dead", dead_cmd))

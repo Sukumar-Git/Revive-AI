@@ -43,6 +43,22 @@ CREATE TABLE IF NOT EXISTS actions(
     notified INTEGER DEFAULT 0,
     created_on TEXT, done_on TEXT);
 
+CREATE TABLE IF NOT EXISTS customers(
+    id {_PK}, shop_id {_BIG}, name TEXT, phone TEXT DEFAULT '', birthday TEXT DEFAULT '', created_on TEXT);
+
+CREATE TABLE IF NOT EXISTS udhaar(
+    id {_PK}, shop_id {_BIG}, customer TEXT, phone TEXT DEFAULT '', amount INTEGER, note TEXT DEFAULT '',
+    given_on TEXT, paid INTEGER DEFAULT 0, paid_on TEXT);
+
+CREATE TABLE IF NOT EXISTS staff(
+    chat_id {_BIG} PRIMARY KEY, shop_id {_BIG});
+
+CREATE TABLE IF NOT EXISTS replies(
+    action_id {_BIG} PRIMARY KEY, shop_id {_BIG}, at TEXT);
+
+CREATE TABLE IF NOT EXISTS plans(
+    shop_id {_BIG} PRIMARY KEY, trial_until TEXT, paid_until TEXT DEFAULT '');
+
 CREATE TABLE IF NOT EXISTS otps(
     shop_id {_BIG} PRIMARY KEY, code_hash TEXT, expires_at DOUBLE PRECISION, tries INTEGER DEFAULT 0, sent_at DOUBLE PRECISION);
 """.replace("DOUBLE PRECISION", "DOUBLE PRECISION" if IS_PG else "REAL")

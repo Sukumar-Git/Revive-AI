@@ -143,6 +143,10 @@ def run_check(shop_id: int) -> int:
                 _add_action(c, shop_id, "dead", s["id"], "", "", msg, offer * s["qty"])
                 c.execute("UPDATE stock SET flagged=1 WHERE id=?", (s["id"],))
                 made += 1
+
+        # 4. Udhaar reminders, birthdays, festivals, win-back
+        from . import extras
+        made += extras.daily(c, shop_id)
     return made
 
 
@@ -181,9 +185,12 @@ def pending_actions(shop_id: int, only_new: bool = False) -> list:
     if only_new:
         q += " AND notified=0"
     with conn() as c:
+        from . import extras
         rows = [dict(r) for r in c.execute(q + " ORDER BY id", (shop_id,))]
+        replied = extras.replied_ids(c, shop_id)
         for a in rows:
-            a["detail"] = _detail(c, a)
+            a["detail"] = _detail(c, a) or extras.detail(c, a)
+            a["replied"] = a["id"] in replied
         return rows
 
 
@@ -209,6 +216,9 @@ def set_action(shop_id: int, action_id: int, status: str):
         c.execute("UPDATE actions SET status=?, done_on=? WHERE id=?", (status, _day(), action_id))
         if a["kind"] == "dead" and status == "won":
             c.execute("UPDATE stock SET qty=0 WHERE id=?", (a["ref_id"],))
+        if status == "won":
+            from . import extras
+            extras.on_won(c, dict(a))
         out = dict(a)
         out["status"] = status
         return out
@@ -218,11 +228,15 @@ def set_action(shop_id: int, action_id: int, status: str):
 def log_sale(shop_id, customer, product, phone="", amount=0, service_days=0, service_charge=0, days_ago=0,
              adjust_stock=True) -> str:
     amount, service_days, service_charge = int(amount or 0), int(service_days or 0), int(service_charge or 0)
+    price_note = ""
     with conn() as c:
         for s in (c.execute("SELECT id,item,price FROM stock WHERE shop_id=? AND qty>0 ORDER BY added_on",
                             (shop_id,)).fetchall() if adjust_stock else []):
             if match(s["item"], product):
                 c.execute("UPDATE stock SET qty=qty-1 WHERE id=?", (s["id"],))
+                if amount and s["price"] and amount != s["price"]:
+                    price_note = (f" Note: your stock price for {s['item']} is {rupees(s['price'])}, "
+                                  f"you sold it for {rupees(amount)}.")
                 amount = amount or s["price"]
                 break
         if service_days and not service_charge:
@@ -230,7 +244,7 @@ def log_sale(shop_id, customer, product, phone="", amount=0, service_days=0, ser
         c.execute("""INSERT INTO sales(shop_id,customer,phone,product,amount,sold_on,service_days,service_charge)
                      VALUES(?,?,?,?,?,?,?,?)""",
                   (shop_id, customer, phone, product, amount, _day(days_ago), service_days, service_charge))
-    msg = f"Saved: {product} sold to {customer}" + (f" for {rupees(amount)}" if amount else "") + "."
+    msg = f"Saved: {product} sold to {customer}" + (f" for {rupees(amount)}" if amount else "") + "." + price_note
     if service_days:
         due = today() - timedelta(days=days_ago) + timedelta(days=service_days)
         msg += f" I'll remind them about service on {due:%d %b %Y}."
@@ -273,6 +287,24 @@ def delete_stock(shop_id, ids) -> int:
     return n
 
 
+# ---------- edit / delete ----------
+_TABLES = {"stock", "sales", "requests", "udhaar", "customers"}
+
+
+def edit_stock(shop_id: int, row_id: int, qty: int, price: int) -> bool:
+    with conn() as c:
+        c.execute("UPDATE stock SET qty=?, price=? WHERE id=? AND shop_id=?", (max(0, int(qty)), max(0, int(price)), row_id, shop_id))
+    return True
+
+
+def delete_row(shop_id: int, table: str, row_id: int) -> bool:
+    if table not in _TABLES:
+        return False
+    with conn() as c:
+        c.execute(f"DELETE FROM {table} WHERE id=? AND shop_id=?", (row_id, shop_id))
+    return True
+
+
 # ---------- reports ----------
 def stats(shop_id: int) -> dict:
     month_start = today().replace(day=1).isoformat()
@@ -285,6 +317,7 @@ def stats(shop_id: int) -> dict:
             "waiting": one("SELECT COUNT(*) FROM requests WHERE shop_id=? AND status='open'"),
             "dead": one("SELECT COUNT(*) FROM stock WHERE shop_id=? AND qty>0 AND added_on<=?",
                         (today() - timedelta(days=config.DEAD_DAYS)).isoformat()),
+            "owed": one("SELECT SUM(amount) FROM udhaar WHERE shop_id=? AND paid=0"),
             "month_sales": one("SELECT SUM(amount) FROM sales WHERE shop_id=? AND sold_on>=?", month_start),
             "top_asked": [dict(r) for r in c.execute(
                 """SELECT LOWER(item) AS item, COUNT(*) AS n FROM requests WHERE shop_id=?
@@ -324,6 +357,8 @@ def summary_text(shop_id: int) -> str:
              f"🎯 Customers waiting for items: {s['waiting']}",
              f"📦 Dead stock items: {s['dead']}",
              f"🧾 Sales this month: {rupees(s['month_sales'])}"]
+    if s["owed"]:
+        lines.append(f"💸 Udhaar to collect: {rupees(s['owed'])}")
     if s["top_asked"]:
         lines.append("🔥 Most asked items: " + ", ".join(f"{t['item']} ({t['n']})" for t in s["top_asked"]))
     return "\n".join(lines)

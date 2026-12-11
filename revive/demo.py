@@ -1,6 +1,6 @@
 """Demo shops: rich sample data plus a simulator so visitors can play with the agent."""
 import random
-from . import core
+from . import core, extras
 from .db import conn
 
 SHOPS = {
@@ -78,6 +78,7 @@ REQUESTS = {
         ("Sarala", "9701889900", "Kent RO Water Purifier", 4),
         ("Rajesh", "9440334411", "Godrej 190L Refrigerator", 9),
         ("Hari Prasad", "9885223311", "Bosch Front Load Washing Machine", 3),
+        ("Lavanya", "9701556677", "Daikin 1 Ton Inverter AC", 2),
     ],
     "fashion": [
         ("Pallavi", "9848667788", "Red Bridal Banarasi Saree", 5),
@@ -123,6 +124,15 @@ def seed(kind: str = "electronics") -> str:
     for cust, ph, item, ago in REQUESTS[kind]:
         core.log_request(sid, cust, item, ph, days_ago=ago)
     _history(sid, kind)
+    extras.udhaar_add(sid, "Narayana Murthy", 3500, "9701334455", "mixer grinder", days_ago=20)
+    extras.udhaar_add(sid, "Gopal Krishna", 1200, "9291445566", "ceiling fan", days_ago=9)
+    extras.udhaar_add(sid, "Prasad", 800, "9848776655", "room heater", days_ago=3)
+    with conn() as c:
+        extras.sync_customers(c, sid)
+    t = core.today()
+    cu = extras.find_customer(sid, "Jyothi")          # birthday today, so the demo shows a birthday card
+    if cu:
+        extras.set_birthday(sid, cu["id"], f"{t.month:02d}-{t.day:02d}".replace("-", "-") if False else f"2000-{t.month:02d}-{t.day:02d}")
     core.run_check(sid)
     return shop["token"]
 

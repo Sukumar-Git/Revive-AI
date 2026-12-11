@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Admin · Revive AI{% endblock %}
+{% block nav %}<a href="/">Dashboard</a>{% endblock %}
+{% block body %}
+<main class="wrap dash">
+  <h1>All shops ({{ rows|length }})</h1>
+  <p class="muted">Plan price: ₹{{ price }} a month. "+30 days" after a shop pays you.</p>
+  <div class="panel table"><table>
+    <tr><th>Shop</th><th>ID</th><th>Last activity</th><th>Sales</th><th>Revived</th><th>Waiting</th><th>Plan</th><th></th></tr>
+    {% for r in rows %}<tr><td>{{ r.name }}</td><td>{{ r.id }}</td><td>{{ fmt_day(r.last) if r.last else "none" }}</td><td>{{ r.sales }}</td><td>{{ rupees(r.revived) }}</td><td>{{ r.pending }}</td>
+      <td><span class="badge {{ 'green' if r.plan.state == 'active' else ('amber' if r.plan.state == 'trial' else 'red') }}">{{ r.plan.state }}</span> <span class="muted">{{ r.plan.days }}d</span></td>
+      <td><form method="post" action="/admin/extend/{{ r.id }}"><button class="btn btn-sm">+30 days</button></form></td></tr>
+    {% else %}<tr><td colspan="8" class="empty">No shops yet.</td></tr>{% endfor %}
+  </table></div>
+</main>
+{% endblock %}

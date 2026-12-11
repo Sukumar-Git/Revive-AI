@@ -127,6 +127,54 @@
     });
   });
 
+  /* customer replied */
+  $$("form.js-reply").forEach(function (f) {
+    f.addEventListener("submit", function (ev) {
+      ev.preventDefault(); var b = $("button", f); b.disabled = true;
+      fetch(f.action, { method: "POST", headers: { "X-Requested-With": "fetch" } }).then(function (r) { return r.json(); }).then(function (j) {
+        if (j.ok) { b.textContent = "Replied ✓"; toast("Noted: the customer replied"); } else { b.disabled = false; }
+      });
+    });
+  });
+  /* confirm before deleting */
+  $$("form.del").forEach(function (f) {
+    f.addEventListener("submit", function (ev) { if (!confirm("Delete this? This cannot be undone.")) ev.preventDefault(); });
+  });
+
+  /* language: English / Telugu / Hindi for the main labels */
+  var T = {
+    te: { nav_actions: "చర్యలు", nav_lists: "జాబితాలు", find: "ఇప్పుడే డబ్బు వెతుకు", msgs: "పంపాల్సిన సందేశాలు", add: "జోడించండి",
+          revived: "తిరిగి వచ్చిన డబ్బు", waiting: "వేచి ఉన్న చర్యలు", owed: "వసూలు చేయాల్సిన ఉధార్", dead: "అమ్ముడుపోని స్టాక్", lists: "మీ జాబితాలు",
+          cust: "వేచి ఉన్న కస్టమర్లు" },
+    hi: { nav_actions: "कार्य", nav_lists: "सूचियाँ", find: "अभी पैसा खोजें", msgs: "भेजने वाले संदेश", add: "जोड़ें",
+          revived: "वापस मिला पैसा", waiting: "इंतज़ार में कार्य", owed: "वसूलने वाला उधार", dead: "न बिका स्टॉक", lists: "आपकी सूचियाँ",
+          cust: "इंतज़ार में ग्राहक" }
+  };
+  var map = { "#actions h2": "msgs", ".stat.big > span": "revived", "#st-pending": null };
+  var lb = $("#lang");
+  if (lb) {
+    var langs = ["en", "te", "hi"], labels = { en: "EN", te: "తె", hi: "हि" }, cur2 = "en";
+    try { cur2 = localStorage.getItem("lang") || "en"; } catch (e) {}
+    var sel = [["#actions h2", "msgs"], [".stat.big > span", "revived"], ["#st-pending", null], [".dash-head .btn", "find"], ["aside .panel:first-child h2", "add"],
+               ["#ledger h2", "lists"], ["[data-i=nav_actions]", "nav_actions"], ["[data-i=nav_lists]", "nav_lists"]];
+    var orig = {};
+    var applyLang = function () {
+      lb.textContent = labels[cur2];
+      sel.forEach(function (p) {
+        if (!p[1]) return; var el = $(p[0]); if (!el) return;
+        if (!(p[0] in orig)) orig[p[0]] = el.textContent;
+        el.textContent = cur2 === "en" ? orig[p[0]] : T[cur2][p[1]];
+      });
+      var st = [["#st-pending", "waiting"], ["#st-waiting", "cust"], ["#st-owed", "owed"], ["#st-dead", "dead"]];
+      st.forEach(function (p) { var el = $(p[0]); if (!el) return; var sp = el.parentNode.firstElementChild; var k = "s" + p[0];
+        if (!(k in orig)) orig[k] = sp.textContent; sp.textContent = cur2 === "en" ? orig[k] : T[cur2][p[1]]; });
+    };
+    lb.addEventListener("click", function () {
+      cur2 = langs[(langs.indexOf(cur2) + 1) % 3]; try { localStorage.setItem("lang", cur2); } catch (e) {} applyLang();
+    });
+    applyLang();
+  }
+
   /* filter actions */
   $$(".tab[data-f]").forEach(function (b) {
     b.addEventListener("click", function () {

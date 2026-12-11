@@ -31,6 +31,13 @@ ADMIN_CHAT_ID = int(os.getenv("ADMIN_CHAT_ID", "0") or 0)
 # Your own WhatsApp number, shown to shop owners when the AI is down (digits, e.g. 919876543210).
 OWNER_PHONE = "".join(ch for ch in os.getenv("OWNER_PHONE", "") if ch.isdigit())
 
+# Optional: your UPI id (like name@upi) so shops can pay the monthly plan from the website.
+UPI_ID = os.getenv("UPI_ID", "").strip()
+PLAN_PRICE = int(os.getenv("PLAN_PRICE", "499"))
+TRIAL_DAYS = int(os.getenv("TRIAL_DAYS", "14"))
+WINBACK_DAYS = int(os.getenv("WINBACK_DAYS", "120"))      # not seen for this long = win-back message
+UDHAAR_DAYS = int(os.getenv("UDHAAR_DAYS", "7"))          # remind about credit after this many days
+
 DEAD_DAYS = int(os.getenv("DEAD_DAYS", "60"))            # days on shelf = dead stock
 DEAD_DISCOUNT = int(os.getenv("DEAD_DISCOUNT", "15"))    # % off for clearance offers
 SERVICE_CHARGE = int(os.getenv("SERVICE_CHARGE", "500"))  # default service visit value (Rs)

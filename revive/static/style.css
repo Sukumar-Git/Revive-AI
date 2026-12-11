@@ -244,3 +244,16 @@ td{padding:10px;border-bottom:1px solid var(--line)} tr.dead td{background:color
 .simbar p{margin:12px 0 0}
 .leaks{grid-template-columns:1fr 1fr}.leak:first-child{grid-row:auto}
 @media(max-width:940px){.leaks{grid-template-columns:1fr}}
+
+.stats{grid-template-columns:1.4fr repeat(4,1fr)}
+@media(max-width:940px){.stats{grid-template-columns:1fr 1fr}}
+.form.row4{grid-template-columns:repeat(4,1fr) auto;align-items:center}
+@media(max-width:940px){.form.row4{grid-template-columns:1fr}}
+.inl{display:flex;gap:6px;align-items:center}.inl input{width:92px;padding:6px 8px}
+.rowbtns{display:flex;gap:6px;align-items:center;flex-wrap:wrap}.del{display:inline}
+.banner.plan.expired{background:#ffd9de}.banner.plan.active{background:#d3f5df}
+.report{padding:40px 0 80px}.report h1{font-size:40px}.report h2{font-size:22px;margin:30px 0 10px}
+.rgrid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:22px}
+@media(max-width:700px){.rgrid{grid-template-columns:1fr}}
+@media print{.nav,.toast,.theme{display:none}body{background:#fff;background-image:none}}
+.act.replied-on .btn-ghost{opacity:.6}

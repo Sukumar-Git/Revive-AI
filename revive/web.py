@@ -13,7 +13,7 @@ from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import agent, config, core, db, demo as demo_mod, tg, wa
+from . import agent, config, core, db, demo as demo_mod, extras, tg, wa
 from .bot import build_bot
 
 log = logging.getLogger("revive.web")
@@ -113,6 +113,12 @@ def _ctx_inner(shop):
         "requests": core.list_requests(sid),
         "sales": core.list_sales(sid),
         "chart_json": json.dumps(chart),
+        "udhaar": extras.udhaar_list(sid),
+        "customers": extras.customers(sid),
+        "hints": extras.reorder_hints(sid),
+        "plan": None if isdemo else extras.plan(sid),
+        "upi": extras.upi_link(),
+        "is_admin": sid == config.ADMIN_CHAT_ID,
         "dead_days": config.DEAD_DAYS,
         "bot_username": config.BOT_USERNAME,
     }
@@ -173,7 +179,8 @@ def signin_send(request: Request, shop_id: str = Form("")):
     sid = _parse_id(shop_id)
     msg = "If this ID is registered, a 6-digit code was sent to your Telegram."
     if sid:
-        code, err = core.otp_create(sid)
+        owner = extras.resolve_shop(sid)           # a helper logs in to the owner's shop
+        code, err = core.otp_create(owner)
         if code:
             tg.send(sid, f"🔐 Your Revive AI login code: {code}\nValid for 5 minutes. Don't share it with anyone.")
         elif err == "wait":
@@ -184,7 +191,7 @@ def signin_send(request: Request, shop_id: str = Form("")):
 @app.post("/signin/verify")
 def signin_verify(request: Request, shop_id: str = Form(""), code: str = Form("")):
     sid = _parse_id(shop_id)
-    token = core.otp_verify(sid, code) if sid else None
+    token = core.otp_verify(extras.resolve_shop(sid), code) if sid else None
     if not token:
         return templates.TemplateResponse(request, "signin.html",
                                           {"step": "code", "msg": "Wrong or expired code. Try again.", "sid": shop_id},
@@ -250,6 +257,9 @@ def check(request: Request):
 @app.post("/action/{action_id}/{status}")
 def action(request: Request, action_id: int, status: str):
     shop = _shop(request)
+    if status == "replied":
+        ok = bool(shop and extras.mark_replied(shop["id"], action_id))
+        return JSONResponse({"ok": ok, "status": "replied"}, status_code=200 if ok else 404)
     a = core.set_action(shop["id"], action_id, status) if shop else None
     if request.headers.get("x-requested-with") == "fetch":
         if not a:
@@ -258,6 +268,69 @@ def action(request: Request, action_id: int, status: str):
             return {"ok": True, "status": a["status"], "value": a["value"], "stats": core.stats(shop["id"]),
                     "weeks": core.weekly_revived(shop["id"])}
     return _home("actions")
+
+
+@app.post("/udhaar")
+def add_udhaar(request: Request, customer: str = Form(...), amount: int = Form(...), phone: str = Form(""), note: str = Form("")):
+    if shop := _shop(request):
+        extras.udhaar_add(shop["id"], customer, amount, phone, note)
+    return _home("udhaar")
+
+
+@app.post("/udhaar/{uid}/paid")
+def udhaar_paid(request: Request, uid: int):
+    if shop := _shop(request):
+        extras.udhaar_paid(shop["id"], uid)
+    return _home("udhaar")
+
+
+@app.post("/stock/{row_id}/edit")
+def edit_stock(request: Request, row_id: int, qty: int = Form(0), price: int = Form(0)):
+    if shop := _shop(request):
+        core.edit_stock(shop["id"], row_id, qty, price)
+    return _home("ledger")
+
+
+@app.post("/delete/{table}/{row_id}")
+def delete_row(request: Request, table: str, row_id: int):
+    if shop := _shop(request):
+        core.delete_row(shop["id"], table, row_id)
+    return _home("ledger")
+
+
+@app.post("/customer/{cid}/birthday")
+def customer_birthday(request: Request, cid: int, birthday: str = Form("")):
+    if shop := _shop(request):
+        extras.set_birthday(shop["id"], cid, birthday)
+    return _home("ledger")
+
+
+@app.get("/report")
+def report_page(request: Request, month: str = ""):
+    shop = _shop(request)
+    if not shop:
+        return RedirectResponse("/signin", status_code=303)
+    with db.conn():
+        data = extras.report(shop["id"], month)
+    return templates.TemplateResponse(request, "report.html", {"r": data, "shop": shop})
+
+
+@app.get("/admin")
+def admin_page(request: Request):
+    shop = _shop(request)
+    if not shop or shop["id"] != config.ADMIN_CHAT_ID:
+        return Response("Not found", status_code=404)
+    with db.conn():
+        rows = extras.admin_overview()
+    return templates.TemplateResponse(request, "admin.html", {"rows": rows, "shop": shop, "price": config.PLAN_PRICE})
+
+
+@app.post("/admin/extend/{sid}")
+def admin_extend(request: Request, sid: int):
+    shop = _shop(request)
+    if shop and shop["id"] == config.ADMIN_CHAT_ID and sid > 0:
+        extras.extend_plan(sid, 30)
+    return RedirectResponse("/admin", status_code=303)
 
 
 @app.get("/health")

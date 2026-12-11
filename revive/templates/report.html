@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}Report {{ r.month }} · {{ r.name }}{% endblock %}
+{% block nav %}<a href="/">Dashboard</a><button class="btn btn-sm" onclick="window.print()">Print / Save as PDF</button>{% endblock %}
+{% block body %}
+<main class="wrap report">
+  <h1>{{ r.name }}</h1>
+  <p class="muted">Monthly report: <b>{{ r.month }}</b></p>
+  <div class="rgrid">
+    <div class="stat big"><span>Money revived by Revive AI</span><b>{{ rupees(r.revived) }}</b><small>{{ r.won }} wins from {{ r.sent }} messages</small></div>
+    <div class="stat"><span>Sales logged</span><b>{{ rupees(r.sales_total) }}</b><small>{{ r.sales_count }} sales</small></div>
+    <div class="stat"><span>Customers who asked for missing items</span><b>{{ r.requests }}</b><small>lost-sale chances</small></div>
+    <div class="stat"><span>Customers who replied</span><b>{{ r.replied }}</b><small>to your messages</small></div>
+    <div class="stat"><span>Udhaar still to collect</span><b>{{ rupees(r.owed) }}</b><small>collected this month: {{ rupees(r.collected) }}</small></div>
+    <div class="stat"><span>Dead stock value</span><b>{{ rupees(r.dead_value) }}</b><small>on the shelf {{ config.DEAD_DAYS }}+ days</small></div>
+  </div>
+  <h2>Where the money came from</h2>
+  <table>
+    <tr><th>Source</th><th>Wins</th><th>Money</th></tr>
+    {% set names = {"service":"After-sales service","lost":"Lost sales won back","dead":"Dead stock cleared","winback":"Old customers won back","birthday":"Birthday offers","udhaar":"Udhaar collected","festival":"Festival offers"} %}
+    {% for w in r.wins %}<tr><td>{{ names.get(w.kind, w.kind) }}</td><td>{{ w.n }}</td><td>{{ rupees(w.v) }}</td></tr>{% else %}<tr><td colspan="3" class="empty">No wins recorded this month.</td></tr>{% endfor %}
+  </table>
+  <h2>Customers keep asking for</h2>
+  {% for t in r.top %}<div class="bar"><span>{{ t.item }}</span><b>{{ t.n }}x</b></div>{% else %}<p class="empty">No requests yet.</p>{% endfor %}
+  <p class="muted" style="margin-top:28px;font-size:13px">Made by Revive AI. Numbers come from what you saved in the bot and website.</p>
+</main>
+{% endblock %}

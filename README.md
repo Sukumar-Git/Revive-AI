@@ -8,6 +8,25 @@ An AI agent for small shops and service businesses. It does 3 jobs:
 | 🛠️ **After-sales** | Reminds old customers when their AC / purifier / battery needs service |
 | 📦 **Dead stock** | Items stuck 60+ days → makes a clearance offer |
 
+**More it does for you**
+- 💸 **Udhaar**: who owes you money, with a polite WhatsApp reminder after 7 days
+- 👥 **Customers**: everyone you sold to, what they spent, last visit, birthday
+- 🎂 **Birthday** and 🎉 **festival** greetings (Ugadi, Diwali, Sankranti and more)
+- 💌 **Win-back**: customers who haven't come for 120 days
+- 📄 **Monthly report** you can print or save as PDF
+
+**How the owner uses it**
+- 💬 Telegram bot: type normally, send a 📷 bill photo or a 🎤 voice note (Telugu / Hindi / English)
+- ☀️ Every morning at 9 AM: ready-made messages → tap **Send on WhatsApp**
+- 📊 Every Sunday 7 PM: weekly report
+- 🌐 Website dashboard (tabs: Today, Udhaar, Lists, Progress). Login code comes on Telegram.
+- 👤 Helpers: `/staff <their id>` lets a second person use the same shop
+
+---|---|
+| 🎯 **Lost sales** | Customer wanted an item you didn't have → tells them when it arrives |
+| 🛠️ **After-sales** | Reminds old customers when their AC / purifier / battery needs service |
+| 📦 **Dead stock** | Items stuck 60+ days → makes a clearance offer |
+
 **Features**
 - 💬 Telegram bot: type normally, send a 📷 bill photo or a 🎤 voice note (Telugu / Hindi / English)
 - ☀️ Every morning at 9 AM: ready-made customer messages → tap **Send on WhatsApp**
@@ -106,3 +125,31 @@ revive/wa.py         optional WhatsApp auto-send
 revive/tg.py         sends login codes on Telegram
 revive/templates/    website pages
 ```
+
+
+---
+
+## ⚡ Speed: put Render and Supabase in the SAME region
+
+Every page talks to the database many times. If Render is in the USA and Supabase is in Mumbai,
+each talk takes ~0.2 s and pages feel slow. Pick **Singapore** for both (Render has no Mumbai).
+
+- Render: service → **Settings → Region** (a new service is needed to change it)
+- Supabase: region is chosen when you create the project
+
+---
+
+## ⚙️ Settings (Render → Environment)
+
+| Name | Needed? | What it is |
+|---|---|---|
+| `TELEGRAM_TOKEN`, `BOT_USERNAME` | yes | from @BotFather |
+| `GEMINI_API_KEY` | yes | from aistudio.google.com/apikey |
+| `DATABASE_URL` | yes (online) | Supabase Session pooler link |
+| `PUBLIC_URL` | yes (online) | your Render address |
+| `GEMINI_API_KEYS` | optional | extra keys, comma separated: used when one hits its limit |
+| `ADMIN_CHAT_ID` | optional | your Telegram ID: alerts + `/admin` page |
+| `OWNER_PHONE` | optional | your WhatsApp number (91...): "Contact support" button |
+| `UPI_ID`, `PLAN_PRICE`, `TRIAL_DAYS` | optional | plan payment button, price, free days |
+| `FESTIVAL_DATES` | optional | more festivals, e.g. `2028-10-17 Diwali, 2028-03-27 Ugadi` |
+| `DEAD_DAYS`, `WINBACK_DAYS`, `UDHAAR_DAYS` | optional | 60 / 120 / 7 by default |

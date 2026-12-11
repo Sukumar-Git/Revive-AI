@@ -113,7 +113,7 @@ def _ctx_inner(shop):
         "requests": core.list_requests(sid),
         "sales": core.list_sales(sid),
         "chart_json": json.dumps(chart),
-        "udhaar": extras.udhaar_list(sid),
+        "udhaar": extras.udhaar_list(sid, shop_name=shop["name"]),
         "customers": extras.customers(sid),
         "hints": extras.reorder_hints(sid),
         "plan": None if isdemo else extras.plan(sid),
@@ -130,16 +130,6 @@ def home(request: Request):
     if not shop:
         return templates.TemplateResponse(request, "landing.html", {"ai": agent.enabled()})
     return templates.TemplateResponse(request, "dashboard.html", _ctx(shop))
-
-
-@app.get("/api/stats")
-def api_stats(request: Request):
-    shop = _shop(request)
-    if not shop:
-        return JSONResponse({"error": "login"}, status_code=401)
-    sid = shop["id"]
-    with db.conn():
-        return {"stats": core.stats(sid), "weeks": core.weekly_revived(sid), "pending": len(core.pending_actions(sid))}
 
 
 @app.get("/export/{what}.csv")
@@ -203,7 +193,7 @@ def signin_verify(request: Request, shop_id: str = Form(""), code: str = Form(""
 
 @app.get("/demo")
 def demo():
-    token = core.seed_demo()
+    token = demo_mod.token_if_fresh() or core.seed_demo()
     resp = RedirectResponse("/", status_code=303)
     _set_login(resp, token, 60 * 60 * 2)
     return resp

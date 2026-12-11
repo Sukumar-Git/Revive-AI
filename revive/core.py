@@ -155,11 +155,28 @@ def _fmt_day(d: str) -> str:
     return f"{x.day} {x:%b %Y}"
 
 
-def _detail(c, a: dict) -> str:
+_REF_TABLE = {"service": "sales", "winback": "sales", "dead": "stock", "lost": "requests", "udhaar": "udhaar"}
+
+
+def _load_refs(c, shop_id, acts) -> dict:
+    """Fetch every row the actions point to: one query per table instead of one per action."""
+    out = {}
+    for table in set(_REF_TABLE.values()):
+        ids = sorted({int(a["ref_id"]) for a in acts if _REF_TABLE.get(a["kind"]) == table and a["ref_id"]})
+        if ids:
+            marks = ",".join("?" * len(ids))
+            for r in c.execute(f"SELECT * FROM {table} WHERE shop_id=? AND id IN ({marks})", (shop_id, *ids)):
+                out[(table, r["id"])] = r
+    return out
+
+
+def _detail(c, a: dict, refs=None) -> str:
     """One plain line saying WHY this action exists (date, product, days)."""
+    refs = refs or {}
+    get = lambda table: refs.get((table, a["ref_id"])) or c.execute(f"SELECT * FROM {table} WHERE id=?", (a["ref_id"],)).fetchone()
     try:
         if a["kind"] == "service":
-            r = c.execute("SELECT * FROM sales WHERE id=?", (a["ref_id"],)).fetchone()
+            r = get("sales")
             if r:
                 due = date.fromisoformat(r["sold_on"]) + timedelta(days=r["service_days"])
                 late = (today() - due).days
@@ -167,12 +184,12 @@ def _detail(c, a: dict) -> str:
                 return (f"Bought {r['product']} on {_fmt_day(r['sold_on'])}. Needs service every "
                         f"{r['service_days']} days, so service is {when} ({_fmt_day(due.isoformat())}).")
         elif a["kind"] == "dead":
-            r = c.execute("SELECT * FROM stock WHERE id=?", (a["ref_id"],)).fetchone()
+            r = get("stock")
             if r:
                 age = (today() - date.fromisoformat(r["added_on"])).days
                 return f"On your shelf since {_fmt_day(r['added_on'])} ({age} days). Stock arrived that day and has not sold."
         elif a["kind"] == "lost":
-            r = c.execute("SELECT * FROM requests WHERE id=?", (a["ref_id"],)).fetchone()
+            r = get("requests")
             if r:
                 return f"Asked for {r['item']} on {_fmt_day(r['asked_on'])}. You did not have it then. Now you do."
     except Exception:
@@ -187,9 +204,10 @@ def pending_actions(shop_id: int, only_new: bool = False) -> list:
     with conn() as c:
         from . import extras
         rows = [dict(r) for r in c.execute(q + " ORDER BY id", (shop_id,))]
-        replied = extras.replied_ids(c, shop_id)
+        replied = extras.replied_ids(c, shop_id) if rows else set()
+        refs = _load_refs(c, shop_id, rows)
         for a in rows:
-            a["detail"] = _detail(c, a) or extras.detail(c, a)
+            a["detail"] = _detail(c, a, refs) or extras.detail(c, a, refs)
             a["replied"] = a["id"] in replied
         return rows
 
@@ -244,6 +262,8 @@ def log_sale(shop_id, customer, product, phone="", amount=0, service_days=0, ser
         c.execute("""INSERT INTO sales(shop_id,customer,phone,product,amount,sold_on,service_days,service_charge)
                      VALUES(?,?,?,?,?,?,?,?)""",
                   (shop_id, customer, phone, product, amount, _day(days_ago), service_days, service_charge))
+        from . import extras
+        extras.note_customer(c, shop_id, customer, phone, _day(days_ago))
     msg = f"Saved: {product} sold to {customer}" + (f" for {rupees(amount)}" if amount else "") + "." + price_note
     if service_days:
         due = today() - timedelta(days=days_ago) + timedelta(days=service_days)
@@ -255,6 +275,8 @@ def log_request(shop_id, customer, item, phone="", days_ago=0) -> str:
     with conn() as c:
         c.execute("INSERT INTO requests(shop_id,customer,phone,item,asked_on) VALUES(?,?,?,?,?)",
                   (shop_id, customer, phone, item, _day(days_ago)))
+        from . import extras
+        extras.note_customer(c, shop_id, customer, phone, _day(days_ago))
         ready = _lost_sale_actions(c, shop_id)
     if ready:
         return f"Noted {customer} wants '{item}'. It's already in stock - message ready to send!"
@@ -308,21 +330,22 @@ def delete_row(shop_id: int, table: str, row_id: int) -> bool:
 # ---------- reports ----------
 def stats(shop_id: int) -> dict:
     month_start = today().replace(day=1).isoformat()
-    with conn() as c:
-        one = lambda q, *a: c.execute(q, (shop_id, *a)).fetchone()[0] or 0
-        return {
-            "revived": one("SELECT SUM(value) FROM actions WHERE shop_id=? AND status='won'"),
-            "won": one("SELECT COUNT(*) FROM actions WHERE shop_id=? AND status='won'"),
-            "pending": one("SELECT COUNT(*) FROM actions WHERE shop_id=? AND status='pending'"),
-            "waiting": one("SELECT COUNT(*) FROM requests WHERE shop_id=? AND status='open'"),
-            "dead": one("SELECT COUNT(*) FROM stock WHERE shop_id=? AND qty>0 AND added_on<=?",
-                        (today() - timedelta(days=config.DEAD_DAYS)).isoformat()),
-            "owed": one("SELECT SUM(amount) FROM udhaar WHERE shop_id=? AND paid=0"),
-            "month_sales": one("SELECT SUM(amount) FROM sales WHERE shop_id=? AND sold_on>=?", month_start),
-            "top_asked": [dict(r) for r in c.execute(
-                """SELECT LOWER(item) AS item, COUNT(*) AS n FROM requests WHERE shop_id=?
-                   GROUP BY LOWER(item) ORDER BY n DESC LIMIT 5""", (shop_id,))],
-        }
+    dead_before = (today() - timedelta(days=config.DEAD_DAYS)).isoformat()
+    with conn() as c:   # one round trip for all the numbers
+        r = c.execute("""SELECT
+            (SELECT SUM(value) FROM actions WHERE shop_id=? AND status='won') AS revived,
+            (SELECT COUNT(*) FROM actions WHERE shop_id=? AND status='won') AS won,
+            (SELECT COUNT(*) FROM actions WHERE shop_id=? AND status='pending') AS pending,
+            (SELECT COUNT(*) FROM requests WHERE shop_id=? AND status='open') AS waiting,
+            (SELECT COUNT(*) FROM stock WHERE shop_id=? AND qty>0 AND added_on<=?) AS dead,
+            (SELECT SUM(amount) FROM udhaar WHERE shop_id=? AND paid=0) AS owed,
+            (SELECT SUM(amount) FROM sales WHERE shop_id=? AND sold_on>=?) AS month_sales""",
+                      (shop_id, shop_id, shop_id, shop_id, shop_id, dead_before, shop_id, shop_id, month_start)).fetchone()
+        out = {k: int(r[k] or 0) for k in ("revived", "won", "pending", "waiting", "dead", "owed", "month_sales")}
+        out["top_asked"] = [dict(x) for x in c.execute(
+            """SELECT LOWER(item) AS item, COUNT(*) AS n FROM requests WHERE shop_id=?
+               GROUP BY LOWER(item) ORDER BY n DESC LIMIT 5""", (shop_id,))]
+        return out
 
 
 def list_stock(shop_id):
@@ -443,20 +466,7 @@ def otp_verify(shop_id: int, code: str):
     return None
 
 
-# ---------- dashboard widgets ----------
-def due_soon(shop_id: int, days: int = 14) -> list:
-    """Service visits coming up (not yet reminded), soonest first."""
-    t = today()
-    out = []
-    for r in list_sales(shop_id):
-        if r["service_days"] and not r["reminded"]:
-            d = date.fromisoformat(r["due"])
-            left = (d - t).days
-            if left <= days:
-                out.append({"customer": r["customer"], "product": r["product"], "in_days": left, "charge": r["service_charge"]})
-    return sorted(out, key=lambda x: x["in_days"])[:6]
-
-
+# ---------- stock value (used by the monthly report) ----------
 def stock_health(shop_id: int) -> dict:
     """How much shelf value is fresh / ageing / stuck."""
     fresh = aging = dead = 0
@@ -492,38 +502,6 @@ def weekly_revived(shop_id: int, weeks: int = 8) -> list:
         total = sum(int(v or 0) for d, v in rows if lo <= date.fromisoformat(d) <= hi)
         out.append({"label": f"{lo.day} {lo:%b}", "value": total})
     return out
-
-
-def kind_breakdown(shop_id: int) -> dict:
-    out = {"service": 0, "lost": 0, "dead": 0}
-    with conn() as c:
-        for r in c.execute("SELECT kind, SUM(value) AS v FROM actions WHERE shop_id=? AND status='won' GROUP BY kind",
-                           (shop_id,)):
-            out[r["kind"]] = int(r["v"] or 0)
-    return out
-
-
-def _ago(day: str) -> str:
-    n = (today() - date.fromisoformat(day)).days
-    return "today" if n <= 0 else "yesterday" if n == 1 else f"{n} days ago"
-
-
-def activity(shop_id: int, limit: int = 9) -> list:
-    """A mixed feed of the latest things that happened in the shop."""
-    ev = []
-    with conn() as c:
-        for r in c.execute("SELECT * FROM sales WHERE shop_id=? ORDER BY sold_on DESC, id DESC LIMIT 6", (shop_id,)):
-            ev.append((r["sold_on"], "sale", f"Sold {r['product']} to {r['customer']}"))
-        for r in c.execute("SELECT * FROM requests WHERE shop_id=? ORDER BY asked_on DESC, id DESC LIMIT 6", (shop_id,)):
-            ev.append((r["asked_on"], "request", f"{r['customer']} asked for {r['item']}"))
-        for r in c.execute("SELECT * FROM stock WHERE shop_id=? ORDER BY added_on DESC, id DESC LIMIT 5", (shop_id,)):
-            ev.append((r["added_on"], "stock", f"{r['qty']} x {r['item']} added to stock"))
-        for r in c.execute("SELECT * FROM actions WHERE shop_id=? AND status='won' AND done_on IS NOT NULL "
-                           "ORDER BY done_on DESC, id DESC LIMIT 6", (shop_id,)):
-            who = r["customer"] or "Clearance offer"
-            ev.append((r["done_on"], "win", f"{who} brought in {rupees(r['value'])}"))
-    ev.sort(key=lambda e: e[0], reverse=True)
-    return [{"kind": k, "text": t, "when": _ago(d)} for d, k, t in ev[:limit]]
 
 
 def export_rows(shop_id: int, what: str):

@@ -22,19 +22,6 @@
   var slip = $("#slip");
   if (slip && !reduce) slip.classList.add("shake");
 
-  /* ROI calculator */
-  if ($("#calc")) {
-    var g = function (i) { return +$("#c" + i).value; };
-    var calc = function () {
-      for (var i = 1; i <= 5; i++) $("#o" + i).textContent = i === 2 || i === 4 || i === 5 ? g(i).toLocaleString("en-IN") : g(i);
-      var a = g(1) * 0.25 * g(2), b = g(3) * 0.4 * g(4), c = g(5) * 0.15;
-      $("#r1").textContent = rupees(a); $("#r2").textContent = rupees(b); $("#r3").textContent = rupees(c);
-      $("#rt").textContent = rupees(a + b + c);
-    };
-    $$("#calc input[type=range]").forEach(function (el) { el.addEventListener("input", calc); });
-    calc();
-  }
-
   /* count-up numbers */
   function countUp(el, to) {
     var money = el.dataset.money, from = +el.dataset.count || 0;
@@ -66,33 +53,16 @@
     });
     box.innerHTML = s + "</svg>";
   }
-  function drawKinds(k) {
-    var box = $("#chart-kinds"); if (!box) return;
-    var parts = [["service", "var(--blue)"], ["lost", "var(--gold)"], ["dead", "var(--red)"]], tot = parts.reduce(function (a, p) { return a + (k[p[0]] || 0); }, 0);
-    var R = 70, C = 2 * Math.PI * R, off = 0, s = '<svg viewBox="0 0 220 200" role="img" aria-label="Share by source"><g transform="rotate(-90 110 100)">';
-    if (!tot) s += '<circle cx="110" cy="100" r="' + R + '" fill="none" stroke="var(--line)" stroke-width="30"/>';
-    parts.forEach(function (p) {
-      var len = tot ? C * (k[p[0]] || 0) / tot : 0; if (!len) return;
-      s += '<circle cx="110" cy="100" r="' + R + '" fill="none" stroke="' + p[1] + '" stroke-width="30" stroke-dasharray="' + len + " " + (C - len) + '" stroke-dashoffset="' + (-off) + '"/>'; off += len;
-    });
-    s += '</g><text class="val" x="110" y="98" text-anchor="middle" style="font-size:20px;font-family:var(--f-display)">' + rupees(tot) + '</text><text x="110" y="118" text-anchor="middle">total won</text></svg>';
-    box.innerHTML = s;
-  }
   var st = document.createElement("style"); st.textContent = "@keyframes grow{from{transform:scaleY(0)}}"; document.head.appendChild(st);
   var cd = $("#chart-data");
-  if (cd) { var d = JSON.parse(cd.textContent); drawWeeks(d.weeks); drawKinds(d.kinds); }
+  if (cd) { var d = JSON.parse(cd.textContent); drawWeeks(d.weeks); }
 
   function refresh(j) {
     if (!j) return;
     var s = j.stats;
     if (s) { countUp($("#st-revived"), s.revived); $("#st-won").textContent = s.won; countUp($("#st-pending"), s.pending);
-      countUp($("#st-waiting"), s.waiting); countUp($("#st-dead"), s.dead);  }
-    if (j.weeks) drawWeeks(j.weeks); if (j.kinds) drawKinds(j.kinds);
-    if (j.feed && $("#feed")) {
-      var ic = { sale: "🧾", request: "🎯", stock: "📦", win: "💰" };
-      $("#feed").innerHTML = j.feed.map(function (f) { return "<li><span>" + ic[f.kind] + "</span><span></span><small>" + f.when + "</small></li>"; }).join("");
-      $$("#feed li").forEach(function (li, i) { li.children[1].textContent = j.feed[i].text; });
-    }
+      countUp($("#st-waiting"), s.waiting); countUp($("#st-dead"), s.dead); if ($("#st-owed")) countUp($("#st-owed"), s.owed); }
+    if (j.weeks) drawWeeks(j.weeks);
   }
 
   /* coin burst */
@@ -141,39 +111,20 @@
     f.addEventListener("submit", function (ev) { if (!confirm("Delete this? This cannot be undone.")) ev.preventDefault(); });
   });
 
-  /* language: English / Telugu / Hindi for the main labels */
-  var T = {
-    te: { nav_actions: "చర్యలు", nav_lists: "జాబితాలు", find: "ఇప్పుడే డబ్బు వెతుకు", msgs: "పంపాల్సిన సందేశాలు", add: "జోడించండి",
-          revived: "తిరిగి వచ్చిన డబ్బు", waiting: "వేచి ఉన్న చర్యలు", owed: "వసూలు చేయాల్సిన ఉధార్", dead: "అమ్ముడుపోని స్టాక్", lists: "మీ జాబితాలు",
-          cust: "వేచి ఉన్న కస్టమర్లు" },
-    hi: { nav_actions: "कार्य", nav_lists: "सूचियाँ", find: "अभी पैसा खोजें", msgs: "भेजने वाले संदेश", add: "जोड़ें",
-          revived: "वापस मिला पैसा", waiting: "इंतज़ार में कार्य", owed: "वसूलने वाला उधार", dead: "न बिका स्टॉक", lists: "आपकी सूचियाँ",
-          cust: "इंतज़ार में ग्राहक" }
-  };
-  var map = { "#actions h2": "msgs", ".stat.big > span": "revived", "#st-pending": null };
-  var lb = $("#lang");
-  if (lb) {
-    var langs = ["en", "te", "hi"], labels = { en: "EN", te: "తె", hi: "हि" }, cur2 = "en";
-    try { cur2 = localStorage.getItem("lang") || "en"; } catch (e) {}
-    var sel = [["#actions h2", "msgs"], [".stat.big > span", "revived"], ["#st-pending", null], [".dash-head .btn", "find"], ["aside .panel:first-child h2", "add"],
-               ["#ledger h2", "lists"], ["[data-i=nav_actions]", "nav_actions"], ["[data-i=nav_lists]", "nav_lists"]];
-    var orig = {};
-    var applyLang = function () {
-      lb.textContent = labels[cur2];
-      sel.forEach(function (p) {
-        if (!p[1]) return; var el = $(p[0]); if (!el) return;
-        if (!(p[0] in orig)) orig[p[0]] = el.textContent;
-        el.textContent = cur2 === "en" ? orig[p[0]] : T[cur2][p[1]];
-      });
-      var st = [["#st-pending", "waiting"], ["#st-waiting", "cust"], ["#st-owed", "owed"], ["#st-dead", "dead"]];
-      st.forEach(function (p) { var el = $(p[0]); if (!el) return; var sp = el.parentNode.firstElementChild; var k = "s" + p[0];
-        if (!(k in orig)) orig[k] = sp.textContent; sp.textContent = cur2 === "en" ? orig[k] : T[cur2][p[1]]; });
-    };
-    lb.addEventListener("click", function () {
-      cur2 = langs[(langs.indexOf(cur2) + 1) % 3]; try { localStorage.setItem("lang", cur2); } catch (e) {} applyLang();
-    });
-    applyLang();
+  /* dashboard tabs (the address bar remembers the tab, so Back and redirects land right) */
+  var TABS = { today: "today", actions: "today", udhaar: "udhaar", ledger: "ledger", sales: "ledger",
+               stock: "ledger", requests: "ledger", progress: "progress" };
+  function showTab() {
+    if (!$(".tabbar")) return;
+    var want = TABS[location.hash.slice(1)] || "today";
+    $$(".tabpanel").forEach(function (p) { p.hidden = p.dataset.panel !== want; });
+    $$(".tabbar a").forEach(function (a) { a.setAttribute("aria-selected", a.dataset.tab === want); });
+    if (want === "ledger") { var h = location.hash.slice(1); var b = $('.tab[data-l="' + h + '"]'); if (b) b.click(); }
   }
+  $$(".tabbar a").forEach(function (a) {
+    a.addEventListener("click", function (e) { e.preventDefault(); history.replaceState(null, "", "#" + a.dataset.tab); showTab(); scrollTo(0, 0); });
+  });
+  addEventListener("hashchange", showTab); showTab();
 
   /* filter actions */
   $$(".tab[data-f]").forEach(function (b) {
@@ -202,7 +153,7 @@
       ev.preventDefault();
       b.style.pointerEvents = "none";
       fetch("/demo/simulate/" + b.dataset.sim, { method: "POST" }).then(function (r) { return r.json(); }).then(function (j) {
-        toast(j.message || "Done"); setTimeout(function () { location.href = "/#actions"; location.reload(); }, 1400);
+        toast(j.message || "Done"); setTimeout(function () { location.hash = "today"; location.reload(); }, 1200);
       }).catch(function () { b.style.pointerEvents = ""; toast("Could not do that. Try again."); });
     });
   });

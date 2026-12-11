@@ -1,19 +1,18 @@
 {% extends "base.html" %}
 {% block title %}{{ shop.name }} · Revive AI{% endblock %}
-{% block nav %}<a href="#actions" data-i="nav_actions">Actions</a><a href="#udhaar">Udhaar</a><a href="#ledger" data-i="nav_lists">Lists</a><a href="/report">Report</a>{% if is_admin %}<a href="/admin">Admin</a>{% endif %}<button class="theme" id="lang" aria-label="Language">EN</button><a class="btn btn-sm btn-ghost" href="/logout">Log out</a>{% endblock %}
+{% block nav %}<a href="/report">Monthly report</a>{% if is_admin %}<a href="/admin">Admin</a>{% endif %}<a class="btn btn-sm btn-ghost" href="/logout">Log out</a>{% endblock %}
 {% block body %}
 {% set labels = {"service":"Service due","lost":"Lost sale: item is back","dead":"Dead stock","winback":"Win back a customer","birthday":"Birthday today","festival":"Festival offer","udhaar":"Udhaar reminder"} %}
 {% set icons = {"service":"🛠️","lost":"🎯","dead":"📦","winback":"💌","birthday":"🎂","festival":"🎉","udhaar":"💸"} %}
 <main class="wrap dash">
   {% if demo %}
-  <div class="banner"><span>This is a demo shop with sample data.</span><span class="sp"><a class="btn btn-sm btn-ghost" href="#" data-sim="reset">Reset demo</a></span></div>
-  <section class="simbar"><h3>Try it yourself</h3>
+  <section class="simbar"><h3>Demo shop: try it yourself <a href="#" data-sim="reset" class="reset">Reset</a></h3>
     <div class="btns">
       <button class="btn btn-sm btn-ghost" data-sim="request">A customer asks for something</button>
       <button class="btn btn-sm btn-ghost" data-sim="stock">The item arrives in stock</button>
       <button class="btn btn-sm btn-gold" data-sim="time">Skip 30 days ahead</button>
     </div>
-    <p>Do the first two in order: a customer asks, then the item arrives. A new action appears below. "Skip 30 days" makes services fall due and old stock turn dead.</p>
+    <p>A customer asks, then the item arrives: a new message appears. "Skip 30 days" makes services fall due and stock turn dead.</p>
   </section>
   {% endif %}
 
@@ -24,6 +23,14 @@
   <div class="dash-head"><h1>{{ shop.name }}</h1>
     <form method="post" action="/check"><button class="btn">Find money now</button></form></div>
 
+  <nav class="tabbar" role="tablist" aria-label="Sections">
+    <a href="#today" role="tab" data-tab="today">Today <span class="pill">{{ s.pending }}</span></a>
+    <a href="#udhaar" role="tab" data-tab="udhaar">Udhaar <span class="pill">{{ udhaar|length }}</span></a>
+    <a href="#ledger" role="tab" data-tab="ledger">Lists</a>
+    <a href="#progress" role="tab" data-tab="progress">Progress</a>
+  </nav>
+
+  <div class="tabpanel" id="today" data-panel="today">
   <section class="stats">
     <div class="stat big"><span>Money revived</span><b id="st-revived" data-count="{{ s.revived }}" data-money="1">{{ rupees(s.revived) }}</b><small><span id="st-won">{{ s.won }}</span> wins</small></div>
     <div class="stat"><span>Actions waiting</span><b id="st-pending" data-count="{{ s.pending }}">{{ s.pending }}</b><small>to message</small></div>
@@ -31,9 +38,6 @@
     <div class="stat"><span>Udhaar to collect</span><b id="st-owed" data-count="{{ s.owed }}" data-money="1">{{ rupees(s.owed) }}</b><small>{{ udhaar|length }} customers</small></div>
     <div class="stat"><span>Dead stock</span><b id="st-dead" data-count="{{ s.dead }}">{{ s.dead }}</b><small>{{ dead_days }}+ days old</small></div>
   </section>
-
-  <script type="application/json" id="chart-data">{{ chart_json|safe }}</script>
-  <div class="panel chart"><h2>Money revived each week</h2><div id="chart-weeks"></div></div>
 
   <div class="grid2">
     <section id="actions" class="panel">
@@ -91,6 +95,9 @@
   </div>
 
 
+  </div>
+
+  <div class="tabpanel" data-panel="udhaar">
   <section id="udhaar" class="panel">
     <h2>Udhaar: money customers owe you</h2>
     <form method="post" action="/udhaar" class="form row4">
@@ -108,6 +115,9 @@
     </table></div>
   </section>
 
+  </div>
+
+  <div class="tabpanel" data-panel="ledger">
   <section id="ledger" class="panel">
     <h2>Your lists</h2>
     <div class="ledger-bar">
@@ -148,5 +158,15 @@
       {% else %}<tr><td colspan="4" class="empty">Customers appear when you save a sale or request.</td></tr>{% endfor %}
     </table></div>
   </section>
+  </div>
+
+  <div class="tabpanel" id="progress" data-panel="progress">
+  <script type="application/json" id="chart-data">{{ chart_json|safe }}</script>
+  <div class="panel chart"><h2>Money revived each week</h2><div id="chart-weeks"></div></div>
+
+    <div class="panel"><h2>Most asked items</h2>
+      {% for t in s.top_asked %}<div class="bar"><span>{{ t.item }}</span><b>{{ t.n }}x</b></div>{% else %}<p class="empty">No requests yet.</p>{% endfor %}
+      <p style="margin-top:16px"><a class="btn btn-sm btn-ghost" href="/report">Open monthly report</a></p></div>
+  </div>
 </main>
 {% endblock %}

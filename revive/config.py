@@ -36,6 +36,7 @@ UPI_ID = os.getenv("UPI_ID", "").strip()
 PLAN_PRICE = int(os.getenv("PLAN_PRICE", "499"))
 TRIAL_DAYS = int(os.getenv("TRIAL_DAYS", "14"))
 WINBACK_DAYS = int(os.getenv("WINBACK_DAYS", "120"))      # not seen for this long = win-back message
+FESTIVAL_DATES = os.getenv("FESTIVAL_DATES", "")       # extra festivals: "2028-10-17 Diwali, 2028-03-27 Ugadi"
 UDHAAR_DAYS = int(os.getenv("UDHAAR_DAYS", "7"))          # remind about credit after this many days
 
 DEAD_DAYS = int(os.getenv("DEAD_DAYS", "60"))            # days on shelf = dead stock

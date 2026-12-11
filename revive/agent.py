@@ -164,7 +164,7 @@ def _send(shop_id: int, message) -> str:
         model, k = combo
         for attempt in (1, 2):            # attempt 2 = same model again without the speed setting
             chat, turns, chat_combo = _chats.get(shop_id, (None, 0, None))
-            if chat is None or turns > 30 or chat_combo != combo:   # new chat for a new model or key
+            if chat is None or turns > 12 or chat_combo != combo:   # fresh chat every 12 turns (shorter history = faster, cheaper)
                 chat = _get_client(k).chats.create(
                     model=model, config=_cfg(system_instruction=RULES, tools=_tools(shop_id)))
                 turns = 0

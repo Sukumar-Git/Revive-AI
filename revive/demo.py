@@ -108,32 +108,44 @@ def kind_of(shop_id: int):
     return None
 
 
-def seed(kind: str = "electronics") -> str:
-    """(Re)build one demo shop from scratch and return its token."""
-    kind = kind if kind in SHOPS else "electronics"
-    sid, name, _ = SHOPS[kind]
+UDHAAR = [("Narayana Murthy", "9701334455", 3500, "mixer grinder", 20),
+          ("Gopal Krishna", "9291445566", 1200, "ceiling fan", 9),
+          ("Prasad", "9848776655", 800, "room heater", 3)]
+TABLES = ("sales", "requests", "stock", "actions", "customers", "udhaar", "replies", "plans")
+
+
+def token_if_fresh(kind: str = "electronics"):
+    """The demo is rebuilt once a day (dates move with the calendar). Same day = reuse it (fast)."""
+    sid = SHOPS["electronics"][0]
     with conn() as c:
-        for t in ("sales", "requests", "stock", "actions"):
+        r = c.execute("SELECT token, created_on FROM shops WHERE id=?", (sid,)).fetchone()
+    return r["token"] if r and r["created_on"] == core._day() else None
+
+
+def seed(kind: str = "electronics") -> str:
+    """(Re)build the demo shop from scratch in a few bulk writes and return its token."""
+    kind = "electronics"
+    sid, name, _ = SHOPS[kind]
+    d = core._day
+    with conn() as c:                      # ONE connection, bulk inserts = few round trips
+        for t in TABLES:
             c.execute(f"DELETE FROM {t} WHERE shop_id=?", (sid,))
         c.execute("DELETE FROM shops WHERE id=?", (sid,))
-    shop = core.ensure_shop(sid, name)
-    for item, qty, price, age in STOCK[kind]:
-        core.add_stock(sid, item, qty, price, days_ago=age)
-    for cust, ph, prod, amt, ago, sd, ch in SALES[kind]:
-        core.log_sale(sid, cust, prod, ph, amt, sd, ch, days_ago=ago, adjust_stock=False)
-    for cust, ph, item, ago in REQUESTS[kind]:
-        core.log_request(sid, cust, item, ph, days_ago=ago)
-    _history(sid, kind)
-    extras.udhaar_add(sid, "Narayana Murthy", 3500, "9701334455", "mixer grinder", days_ago=20)
-    extras.udhaar_add(sid, "Gopal Krishna", 1200, "9291445566", "ceiling fan", days_ago=9)
-    extras.udhaar_add(sid, "Prasad", 800, "9848776655", "room heater", days_ago=3)
-    with conn() as c:
+        shop = core.ensure_shop(sid, name)
+        c.executemany("INSERT INTO stock(shop_id,item,qty,price,added_on) VALUES(?,?,?,?,?)",
+                      [(sid, i, q, p, d(age)) for i, q, p, age in STOCK[kind]])
+        c.executemany("""INSERT INTO sales(shop_id,customer,phone,product,amount,sold_on,service_days,service_charge)
+                         VALUES(?,?,?,?,?,?,?,?)""",
+                      [(sid, cu, ph, pr, am, d(ago), sd, ch) for cu, ph, pr, am, ago, sd, ch in SALES[kind]])
+        c.executemany("INSERT INTO requests(shop_id,customer,phone,item,asked_on) VALUES(?,?,?,?,?)",
+                      [(sid, cu, ph, it, d(ago)) for cu, ph, it, ago in REQUESTS[kind]])
+        c.executemany("INSERT INTO udhaar(shop_id,customer,phone,amount,note,given_on) VALUES(?,?,?,?,?,?)",
+                      [(sid, cu, ph, am, note, d(ago)) for cu, ph, am, note, ago in UDHAAR])
+        _history(sid, kind)
         extras.sync_customers(c, sid)
-    t = core.today()
-    cu = extras.find_customer(sid, "Jyothi")          # birthday today, so the demo shows a birthday card
-    if cu:
-        extras.set_birthday(sid, cu["id"], f"{t.month:02d}-{t.day:02d}".replace("-", "-") if False else f"2000-{t.month:02d}-{t.day:02d}")
-    core.run_check(sid)
+        t = core.today()                   # Jyothi's birthday is today, so the demo shows a birthday card
+        c.execute("UPDATE customers SET birthday=? WHERE shop_id=? AND name=?", (f"{t.month:02d}-{t.day:02d}", sid, "Jyothi"))
+        core.run_check(sid)
     return shop["token"]
 
 
@@ -142,17 +154,17 @@ def _history(sid: int, kind: str):
     rnd = random.Random(sid)
     kinds = ["service", "lost", "dead"]
     t = core.today()
+    rows = []
+    for i, total in enumerate(HISTORY[kind]):
+        if not total:
+            continue
+        day = (t - core.timedelta(days=7 * (7 - i) + rnd.randint(0, 5))).isoformat()
+        k = kinds[i % 3]
+        cust = "" if k == "dead" else rnd.choice(["Ravi", "Sunitha", "Madhu", "Kalyani", "Bhaskar"])
+        rows.append((sid, k, 0, cust, "", _WON_MSG[k].format(p="appliance"), total, "won", 1, day, day))
     with conn() as c:
-        for i, total in enumerate(HISTORY[kind]):
-            if not total:
-                continue
-            day = t - core.timedelta(days=7 * (7 - i) + rnd.randint(0, 5))
-            k = kinds[i % 3]
-            cust = "" if k == "dead" else rnd.choice(["Ravi", "Sunitha", "Madhu", "Kalyani", "Bhaskar"])
-            c.execute("""INSERT INTO actions(shop_id,kind,ref_id,customer,phone,message,value,status,notified,created_on,done_on)
-                         VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
-                      (sid, k, 0, cust, "", _WON_MSG[k].format(p="appliance"), total, "won", 1,
-                       day.isoformat(), day.isoformat()))
+        c.executemany("""INSERT INTO actions(shop_id,kind,ref_id,customer,phone,message,value,status,notified,created_on,done_on)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?)""", rows)
 
 
 # ---------- simulator (what the visitor can try) ----------

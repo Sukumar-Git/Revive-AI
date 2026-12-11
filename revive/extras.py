@@ -10,6 +10,27 @@ FESTIVALS = [(1, 1, "New Year"), (1, 14, "Sankranti"), (1, 26, "Republic Day"),
              (8, 15, "Independence Day"), (10, 2, "Gandhi Jayanti"), (12, 25, "Christmas")]
 
 
+# festivals that move every year (dates from the 2027 Government of India holiday list / panchang).
+# Add future years in Render without changing code: FESTIVAL_DATES=2028-10-17 Diwali, 2028-03-27 Ugadi
+DATED = [("2027-03-10", "Ramzan"), ("2027-03-22", "Holi"), ("2027-04-07", "Ugadi"),
+         ("2027-09-04", "Vinayaka Chavithi"), ("2027-10-09", "Dussehra"), ("2027-10-29", "Diwali")]
+
+
+def _festivals_for(year: int) -> list:
+    out = []
+    for m, d, name in FESTIVALS:
+        out.append((date(year, m, d), name))
+    extra = [x.strip() for x in config.FESTIVAL_DATES.split(",") if x.strip()]
+    for item in DATED + [(e.split(" ", 1)[0], e.split(" ", 1)[1] if " " in e else "festival") for e in extra]:
+        try:
+            dd = date.fromisoformat(item[0])
+        except ValueError:
+            continue
+        if dd.year == year:
+            out.append((dd, item[1]))
+    return out
+
+
 def _shop_name(c, sid):
     r = c.execute("SELECT name FROM shops WHERE id=?", (sid,)).fetchone()
     return (r["name"] if r else "") or "our shop"
@@ -36,6 +57,7 @@ def sync_customers(c, sid):
         seen.append((r["customer"], r["phone"] or "", r["d"]))
     for r in c.execute("SELECT customer, phone, MIN(asked_on) AS d FROM requests WHERE shop_id=? GROUP BY customer, phone", (sid,)):
         seen.append((r["customer"], r["phone"] or "", r["d"]))
+    new = []
     for name, phone, d in seen:
         name = (name or "").strip()
         if not name:
@@ -44,13 +66,27 @@ def sync_customers(c, sid):
         if key in have:
             continue
         have.add(key)
-        c.execute("INSERT INTO customers(shop_id,name,phone,created_on) VALUES(?,?,?,?)", (sid, name, phone.strip(), d))
+        new.append((sid, name, phone.strip(), d))
+    if new:
+        c.executemany("INSERT INTO customers(shop_id,name,phone,created_on) VALUES(?,?,?,?)", new)
+
+
+def note_customer(c, sid, name, phone, day):
+    """Called when a sale/request is saved: add the person to the customer book if new."""
+    name, phone = (name or "").strip(), (phone or "").strip()
+    if not name:
+        return
+    if phone:
+        hit = c.execute("SELECT 1 FROM customers WHERE shop_id=? AND phone=?", (sid, phone)).fetchone()
+    else:
+        hit = c.execute("SELECT 1 FROM customers WHERE shop_id=? AND LOWER(name)=? AND phone=''", (sid, name.lower())).fetchone()
+    if not hit:
+        c.execute("INSERT INTO customers(shop_id,name,phone,created_on) VALUES(?,?,?,?)", (sid, name, phone, day))
 
 
 def customers(sid: int) -> list:
     """Customer book: who they are, what they spent, when they last came."""
     with conn() as c:
-        sync_customers(c, sid)
         rows = [dict(r) for r in c.execute("SELECT * FROM customers WHERE shop_id=? ORDER BY name", (sid,))]
         sales = c.execute("SELECT customer, phone, amount, sold_on FROM sales WHERE shop_id=?", (sid,)).fetchall()
     t = core.today()
@@ -115,12 +151,12 @@ def udhaar_add(sid, customer, amount, phone="", note="", days_ago=0) -> str:
             f"{config.UDHAAR_DAYS} days.")
 
 
-def udhaar_list(sid: int, open_only=True) -> list:
+def udhaar_list(sid: int, open_only=True, shop_name: str = "") -> list:
     t = core.today()
     q = "SELECT * FROM udhaar WHERE shop_id=?" + (" AND paid=0" if open_only else "") + " ORDER BY given_on"
     with conn() as c:
         rows = [dict(r) for r in c.execute(q, (sid,))]
-        shop = _shop_name(c, sid)
+        shop = shop_name or (_shop_name(c, sid) if rows else "")
     for r in rows:
         r["days"] = (t - date.fromisoformat(r["given_on"])).days
         r["message"] = _udhaar_msg(r, shop)
@@ -183,11 +219,7 @@ def daily(c, sid: int) -> int:
         made += 1
 
     # festival coming in the next 3 days (one broadcast card per festival per year)
-    for m, d, name in FESTIVALS:
-        try:
-            fd = date(t.year, m, d)
-        except ValueError:
-            continue
+    for fd, name in _festivals_for(t.year) + _festivals_for(t.year + 1):
         if 0 <= (fd - t).days <= 3:
             ref = t.year * 1000 + fd.timetuple().tm_yday
             if not _has_action(c, sid, "festival", ref):
@@ -222,11 +254,12 @@ def daily(c, sid: int) -> int:
     return made
 
 
-def detail(c, a: dict) -> str:
+def detail(c, a: dict, refs=None) -> str:
     t = core.today()
+    refs = refs or {}
     try:
         if a["kind"] == "winback":
-            r = c.execute("SELECT * FROM sales WHERE id=?", (a["ref_id"],)).fetchone()
+            r = refs.get(("sales", a["ref_id"])) or c.execute("SELECT * FROM sales WHERE id=?", (a["ref_id"],)).fetchone()
             n = (t - date.fromisoformat(r["sold_on"])).days
             return f"Last bought {r['product']} on {core._fmt_day(r['sold_on'])} ({n} days ago). Has not visited since."
         if a["kind"] == "birthday":
@@ -234,7 +267,7 @@ def detail(c, a: dict) -> str:
         if a["kind"] == "festival":
             return "Festival coming up. Share this on your WhatsApp status or send to your regulars."
         if a["kind"] == "udhaar":
-            r = c.execute("SELECT * FROM udhaar WHERE id=?", (a["ref_id"],)).fetchone()
+            r = refs.get(("udhaar", a["ref_id"])) or c.execute("SELECT * FROM udhaar WHERE id=?", (a["ref_id"],)).fetchone()
             n = (t - date.fromisoformat(r["given_on"])).days
             return f"Took goods on credit on {core._fmt_day(r['given_on'])} ({n} days ago)." + (f" Note: {r['note']}." if r["note"] else "")
     except Exception:
